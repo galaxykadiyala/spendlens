@@ -18,6 +18,8 @@ export const api = {
   merchants: () => client.get('/api/merchants').then((r) => r.data),
   cards: () => client.get('/api/cards').then((r) => r.data),
   emi: () => client.get('/api/emi').then((r) => r.data),
+  emiReview: (planId, decision) =>
+    client.post('/api/emi/review', { plan_id: planId, decision }).then((r) => r.data),
   createCard: (body) => client.post('/api/cards', body).then((r) => r.data),
   updateCard: (id, body) => client.put(`/api/cards/${id}`, body).then((r) => r.data),
   deleteCard: (id) => client.delete(`/api/cards/${id}`).then((r) => r.data),

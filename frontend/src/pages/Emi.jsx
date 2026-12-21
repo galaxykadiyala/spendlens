@@ -12,6 +12,43 @@ function statusLabel(plan) {
   return 'Status unknown'
 }
 
+function PossiblePlans({ plans, onReview }) {
+  if (!plans?.length) return null
+  return (
+    <details className="mt-6">
+      <summary className="cursor-pointer font-sora text-sm font-semibold text-muted">
+        Possible EMIs ({plans.length}) — weak signals only, not counted above
+      </summary>
+      <p className="mt-2 font-data text-xs leading-relaxed text-faint">
+        These rows carry a bare EMI badge with no instalment counter, tenure
+        or loan reference — often just large purchases. Confirm only the
+        ones that really are EMIs; dismissed ones stay hidden.
+      </p>
+      <div className="mt-3 space-y-3">
+        {plans.map((plan) => (
+          <Card
+            key={plan.id}
+            title={`${plan.merchant} · ${plan.card}`}
+            subtitle={`${plural(plan.instalments_seen, 'row')} · ${formatRupee(plan.total_paid)} total · since ${formatMonth(plan.first_seen.slice(0, 7))}`}
+            action={
+              <span className="flex gap-2">
+                <button type="button" onClick={() => onReview(plan.id, 'confirmed')}
+                  className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:text-text">
+                  This is an EMI
+                </button>
+                <button type="button" onClick={() => onReview(plan.id, 'dismissed')}
+                  className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:text-text">
+                  Not an EMI
+                </button>
+              </span>
+            }
+          />
+        ))}
+      </div>
+    </details>
+  )
+}
+
 function PlanCard({ plan }) {
   const [open, setOpen] = useState(false)
   const progress = plan.tenure_months
@@ -159,9 +196,13 @@ export default function Emi() {
 
   useEffect(load, [load])
 
+  const review = useCallback((planId, decision) => {
+    api.emiReview(planId, decision).then(load).catch(load)
+  }, [load])
+
   if (loading) return (<><PageHeader title="EMI" /><Loading /></>)
   if (error) return (<><PageHeader title="EMI" /><ErrorState message={error} onRetry={load} /></>)
-  if (!data?.plans?.length) {
+  if (!data?.plans?.length && !data?.possible_plans?.length) {
     return (
       <>
         <PageHeader title="EMI" />
@@ -173,7 +214,7 @@ export default function Emi() {
     )
   }
 
-  const { summary, plans, projected_monthly: projected } = data
+  const { summary, plans, possible_plans: possible, projected_monthly: projected } = data
   return (
     <>
       <PageHeader
@@ -235,8 +276,13 @@ export default function Emi() {
         ))}
       </div>
 
+      <PossiblePlans plans={possible} onReview={review} />
+
       <p className="mt-6 font-data text-[11px] leading-relaxed text-faint">
-        Plans are derived from transaction descriptions (EMI / instalment
+        Plans need an explicit signal (instalment counter, tenure,
+        principal/interest split or loan reference); a bare EMI badge beside
+        a large purchase is only listed under Possible EMIs. Plans are
+        derived from transaction descriptions (EMI / instalment
         markers, principal–interest splits where present) grouped by card and
         merchant. Remaining figures are estimates; possible double counts are
         flagged for review and never excluded automatically.

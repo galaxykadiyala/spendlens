@@ -14,8 +14,10 @@ def row(id_, date, description, amount, card="Example Card", **kw):
 
 def test_detect_counter_and_merchant():
     meta = detect_emi(row(1, "2026-02-10", "EXAMPLE STORE EMI 3/12", 1000))
-    assert meta == {"merchant": "Example Store", "component": "combined",
-                    "instalment_no": 3, "tenure_months": 12}
+    assert meta["merchant"] == "Example Store"
+    assert meta["component"] == "combined"
+    assert meta["instalment_no"] == 3 and meta["tenure_months"] == 12
+    assert meta["confidence"] == "confirmed" and meta["kind"] == "instalment"
 
 
 def test_detect_instalment_spellings_and_tenure():
@@ -41,6 +43,7 @@ def test_detect_via_raw_description_badge():
     meta = detect_emi(row(1, "2026-02-10", "EXAMPLE STORE", 1000,
                           raw_description="10/02/2026 EMI EXAMPLE STORE 1,000.00"))
     assert meta is not None and meta["merchant"] == "Example Store"
+    assert meta["confidence"] == "possible"  # badge alone never confirms
 
 
 def test_non_emi_rows_not_detected():
@@ -93,9 +96,11 @@ def test_completed_and_unknown_remaining():
     assert done["status"] == "completed"
     assert done["remaining_instalments"] == 0
     assert done["next_expected_month"] is None
-    old = next(p for p in data["plans"] if p["merchant"] == "Old Shop")
+    # Bare "EMI" with no explicit signal is possible-only, not a plan.
+    old = next(p for p in data["possible_plans"] if p["merchant"] == "Old Shop")
     assert old["remaining_instalments"] is None
     assert old["status"] == "unknown"
+    assert all(p["merchant"] != "Old Shop" for p in data["plans"])
     assert data["summary"]["monthly_outflow"] == 0
 
 
@@ -147,3 +152,95 @@ def test_api_emi_route(tmp_path, monkeypatch):
     assert data["summary"]["plan_count"] == 1
     assert data["plans"][0]["merchant"] == "Example Store"
     assert data["plans"][0]["remaining_instalments"] == 11
+
+
+def test_big_purchase_badge_is_only_possible():
+    # Bare EMI badge beside a large purchase: not a confirmed instalment.
+    meta = detect_emi(row(1, "2026-02-10", "EXAMPLE ELECTRONICS", 85000,
+                          raw_description="10/02/2026 EMI EXAMPLE ELECTRONICS 85,000.00"))
+    assert meta["confidence"] == "possible" and meta["signals"] == []
+    data = build_emi_plans([
+        row(1, "2026-02-10", "EXAMPLE ELECTRONICS", 85000,
+            raw_description="10/02/2026 EMI EXAMPLE ELECTRONICS 85,000.00"),
+        row(2, "2026-03-10", "EXAMPLE ELECTRONICS", 85000,
+            raw_description="10/03/2026 EMI EXAMPLE ELECTRONICS 85,000.00"),
+    ], today="2026-03-20")
+    assert data["plans"] == []
+    assert data["summary"]["monthly_outflow"] == 0
+    assert data["summary"]["possible_plans"] == 1
+    assert data["possible_plans"][0]["confidence"] == "possible"
+
+
+def test_big_repeated_purchase_without_marker_not_emi():
+    rows = [row(i, f"2026-0{i}-10", "EXAMPLE ELECTRONICS", 25000)
+            for i in (1, 2, 3)]
+    data = build_emi_plans(rows, today="2026-03-20")
+    assert data["plans"] == [] and data["possible_plans"] == []
+
+
+def test_explicit_signals_are_confirmed():
+    for desc in ("EXAMPLE STORE EMI 3/12", "EMI PRINCIPAL EXAMPLE STORE",
+                 "MER EMI 1234567890 EXAMPLE STORE",
+                 "EMI DEBIT EXAMPLE STORE LOAN A/C 123456",
+                 "12 MONTH EMI EXAMPLE STORE"):
+        meta = detect_emi(row(1, "2026-02-10", desc, 1000))
+        assert meta["confidence"] == "confirmed", desc
+        assert meta["signals"], desc
+
+
+def test_conversion_is_not_instalment():
+    meta = detect_emi(row(1, "2026-02-10", "EXAMPLE STORE EMI CONVERSION", 12000))
+    assert meta["kind"] == "conversion"
+    rows = [
+        row(1, "2026-01-10", "EXAMPLE STORE EMI CONVERSION", 12000),
+        row(2, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+        row(3, "2026-03-10", "EXAMPLE STORE EMI 2/12", 1000),
+    ]
+    data = build_emi_plans(rows, today="2026-03-20")
+    plan = data["plans"][0]
+    assert plan["total_paid"] == 2000  # conversion amount not counted
+    assert len(plan["conversion_rows"]) == 1
+    assert detect_emi(row(4, "2026-02-10", "EMI CONVERSION FEE", 199)) is None
+
+
+def test_possible_review_confirm_and_dismiss():
+    rows = [row(1, "2026-02-10", "EXAMPLE STORE EMI", 1000)]
+    data = build_emi_plans(rows, today="2026-02-20")
+    plan_id = data["possible_plans"][0]["id"]
+    confirmed = build_emi_plans(rows, today="2026-02-20",
+                                reviews={plan_id: "confirmed"})
+    assert [p["id"] for p in confirmed["plans"]] == [plan_id]
+    assert confirmed["possible_plans"] == []
+    dismissed = build_emi_plans(rows, today="2026-02-20",
+                                reviews={plan_id: "dismissed"})
+    assert dismissed["plans"] == [] and dismissed["possible_plans"] == []
+
+
+def test_misc_categorization_indian_merchants():
+    from backend.categorizer import categorize
+    samples = {
+        "RSP*SWIGGY BENGALURU IN": "Food Delivery",
+        "BUNDL TECHNOLOGIES": "Food Delivery",
+        "UPI/123456/NETMEDS": "Medical",
+        "PAYU*BOOKMYSHOW": "Entertainment",
+        "DMART AVENUE SUPERMARTS": "Groceries",
+        "LICIOUS": "Groceries",
+        "BESCOM BILLDESK": "Bills & Utilities",
+        "ACT FIBERNET": "Bills & Utilities",
+        "YOUTUBE PREMIUM": "Subscriptions",
+        "RAPIDO RIDE": "Transport",
+        "MEESHO": "Shopping",
+        "LENSKART": "Medical",
+        "POLICYBAZAAR": "Insurance",
+        "ZERODHA BROKING": "Investments",
+        "PAYMENT TO ZEPTO": "Groceries",
+        "BHARAT PETROLEUM FUEL": "Fuel",
+        "IRCTC": "Transport",
+        "URBAN COMPANY": "Personal Care",
+    }
+    misc = 0
+    for desc, expected in samples.items():
+        got = categorize(desc)["category"]
+        misc += got == "Miscellaneous"
+        assert got == expected, (desc, got)
+    assert misc == 0

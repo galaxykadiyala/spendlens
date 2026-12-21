@@ -539,7 +539,23 @@ def get_emi():
     so exclusions apply immediately. Possible original-purchase + EMI
     double counts are flagged per plan, never silently excluded.
     """
-    return emi.build_emi_plans(db.all_transactions())
+    return emi.build_emi_plans(db.all_transactions(),
+                               reviews=db.get_emi_reviews())
+
+
+class EmiReviewBody(BaseModel):
+    plan_id: str
+    decision: str  # "confirmed" | "dismissed"
+
+
+@app.post("/api/emi/review")
+def review_emi(body: EmiReviewBody):
+    """Persist a confirm/dismiss decision on a possible EMI plan."""
+    if body.decision not in ("confirmed", "dismissed"):
+        raise HTTPException(status_code=422,
+                            detail="decision must be confirmed or dismissed")
+    db.save_emi_review(body.plan_id, body.decision)
+    return {"plan_id": body.plan_id, "decision": body.decision}
 
 
 class RewardRateBody(BaseModel):

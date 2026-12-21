@@ -39,6 +39,8 @@ export const api = {
   },
   parse: () => client.post('/api/parse').then((r) => r.data),
   exportCsvUrl: () => '/api/export/csv',
+  exportJsonUrl: () => '/api/export/json',
+  exportStatementsCsvUrl: () => '/api/export/statements.csv',
 }
 
 // Shared category palette (stable colors across charts).

@@ -13,7 +13,9 @@ the Vite dev server serves the frontend and proxies ``/api`` here.
 import os
 import io
 import csv
+import json
 import sys
+from datetime import datetime, timezone
 
 if sys.version_info < (3, 11):
     raise RuntimeError(
@@ -32,7 +34,7 @@ except Exception:
 
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -1133,29 +1135,86 @@ def post_parse(force: bool = Query(False)):
             "duplicates_skipped": total_duplicates, "files": results}
 
 
-@app.get("/api/export/csv")
-def export_csv():
-    txns = db.all_transactions()  # excluded rows are omitted from the export
+# --------------------------------------------------------------------------- #
+# Export (CSV / JSON / statements) — your data, in open formats
+# --------------------------------------------------------------------------- #
+_TRANSACTION_EXPORT_FIELDS = [
+    "id", "date", "description", "raw_description", "amount",
+    "txn_type", "is_credit", "signed_amount",
+    "card", "category", "source_file", "parsed_at",
+]
+_STATEMENT_EXPORT_FIELDS = [
+    "id", "card", "source_file", "statement_month", "period_start",
+    "period_end", "total_due", "minimum_due", "due_date", "parsed_total",
+    "txn_count", "difference", "coverage_pct", "status", "parsed_at",
+]
+
+
+def _csv_response(rows, fields, filename):
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["id", "date", "description", "raw_description", "amount",
-                     "txn_type", "is_credit", "signed_amount",
-                     "card", "category", "source_file", "parsed_at"])
-    for t in txns:
-        txn_type = normalize_type(t)
-        writer.writerow([
-            t.get("id"), t.get("date"), t.get("description"), t.get("raw_description"),
-            t.get("amount"), txn_type,
-            1 if txn_type in ("refund", "cashback", "reversal", "payment") else 0,
-            _round(spend_contribution(t)),
-            t.get("card"), t.get("category"),
-            t.get("source_file"), t.get("parsed_at"),
-        ])
-    buf.seek(0)
+    writer.writerow(fields)
+    for row in rows:
+        writer.writerow([row.get(field) for field in fields])
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=spendlens_transactions.csv"},
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@app.get("/api/export/csv")
+def export_csv():
+    """Active transactions as CSV (excluded rows are omitted)."""
+    txns = []
+    for t in db.all_transactions():
+        row = dict(t)
+        row["txn_type"] = normalize_type(t)
+        row["is_credit"] = 1 if row["txn_type"] in (
+            "refund", "cashback", "reversal", "payment") else 0
+        row["signed_amount"] = _round(spend_contribution(t))
+        txns.append(row)
+    return _csv_response(txns, _TRANSACTION_EXPORT_FIELDS,
+                         "spendlens_transactions.csv")
+
+
+@app.get("/api/export/statements.csv")
+def export_statements_csv():
+    """Statement records (totals, due dates, reconciliation) as CSV."""
+    return _csv_response(db.get_statements(), _STATEMENT_EXPORT_FIELDS,
+                         "spendlens_statements.csv")
+
+
+@app.get("/api/export/json")
+def export_json():
+    """Full-fidelity JSON export: every transaction (excluded rows included,
+    flagged via ``excluded``), statement records, and reward summaries.
+
+    Unlike the CSV export this is meant as a complete, re-importable dump
+    of what SpendLens has stored, so nothing is filtered out.
+    """
+    transactions = db.all_transactions(include_excluded=True)
+    statements = db.get_statements()
+    rewards = db.get_reward_summary()
+    payload = {
+        "app": "SpendLens",
+        "export_version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "counts": {
+            "transactions": len(transactions),
+            "statements": len(statements),
+            "reward_summaries": len(rewards),
+        },
+        "transactions": transactions,
+        "statements": statements,
+        "reward_summaries": rewards,
+    }
+    return Response(
+        content=json.dumps(payload, indent=2, ensure_ascii=False, default=str),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": "attachment; filename=spendlens_export.json"
+        },
     )
 
 

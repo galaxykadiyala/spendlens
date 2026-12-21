@@ -152,8 +152,23 @@ export default function Transactions() {
         <a
           href={api.exportCsvUrl()}
           className={`${btnClass} border-accent/40 text-accent hover:border-accent/60 hover:text-accent`}
+          title="Active transactions as CSV"
         >
           ⬇ Export CSV
+        </a>
+        <a
+          href={api.exportJsonUrl()}
+          className={btnClass}
+          title="Full export: all transactions (incl. excluded), statements, rewards"
+        >
+          ⬇ Export JSON
+        </a>
+        <a
+          href={api.exportStatementsCsvUrl()}
+          className={btnClass}
+          title="Statement records (totals, due dates, reconciliation) as CSV"
+        >
+          ⬇ Statements CSV
         </a>
       </PageHeader>
 

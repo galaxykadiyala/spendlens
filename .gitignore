@@ -8,3 +8,8 @@ dist/
 *.pyc
 .DS_Store
 venv/
+data/statements_locked/
+data/.fetch_manifest.json
+credentials.json
+token.json
+*.token

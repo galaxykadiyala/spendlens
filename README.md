@@ -141,7 +141,42 @@ Your key stays in your local `.env` and is never committed.
 
 > ⚠️ A **Year-End** statement covers a full financial year and overlaps your monthly statements for the same period. Keep **either** the year-end **or** the monthly files for a given card — not both — or spend will be double-counted.
 
-## PDF unlocking
+## Fetch + unlock automatically (recommended)
+
+`fetch_statements.py` downloads statement PDFs from Gmail and unlocks them
+with per-bank passwords stored in your local `.env`, so the whole flow is
+one command. Passwords never leave your machine and are never committed
+(`.env`, `data/statements_locked/` and the fetch manifest are git-ignored).
+
+**One-time setup**
+
+1. Turn on 2-Step Verification for your Google account, then create a Gmail
+   **app password** at https://myaccount.google.com/apppasswords
+   (this is not your Google password).
+2. In `.env` (copy from `.env.example` if needed), set:
+   - `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD`
+   - `PDF_PASSWORD_HDFC`, `PDF_PASSWORD_HSBC`, etc. — only for banks whose
+     statement PDFs are password-protected; leave the rest blank.
+3. `pip install -r requirements.txt` (adds `pikepdf`).
+
+**Run**
+
+```bash
+python fetch_statements.py            # fetch new statements + unlock
+python fetch_statements.py --parse    # fetch + unlock + parse into the DB
+python fetch_statements.py --since 2026-01-01 --bank hdfc   # narrow it down
+python fetch_statements.py --dry-run  # preview, change nothing
+python fetch_statements.py --unlock-only  # unlock PDFs already downloaded
+```
+
+It searches Gmail (IMAP) for statement emails from HDFC, HSBC, IDFC First,
+RBL, ICICI, IndusInd, Axis and Standard Chartered, saves attachments to
+`data/statements_locked/`, and writes unlocked copies to
+`data/statements/` for `parse.py`. Re-runs are idempotent — already-fetched
+emails and already-unlocked files are skipped. A wrong or missing password
+is reported per file and doesn't stop the batch.
+
+## PDF unlocking (manual alternative)
 
 Statements must be **unlocked/unencrypted** before parsing.
 

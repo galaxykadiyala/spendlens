@@ -317,3 +317,103 @@ table th {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Stale-utility immunity (do not remove).                            */
+/*                                                                    */
+/* A dev server started before a pull hot-reloads this file (new      */
+/* token values) but keeps generating Tailwind utilities from the    */
+/* config it loaded at startup. That pairs light backgrounds with    */
+/* old hard-coded white text and an orange accent -- white-on-white   */
+/* in light mode while every source-file check passes. These plain-  */
+/* CSS overrides live in the file that hot-reloads and carry          */
+/* [data-theme] specificity, so critical colour utilities always      */
+/* resolve through the tokens above, stale generated utility or not. */
+/* check-theme-applies.mjs gates their presence.                      */
+/* ------------------------------------------------------------------ */
+[data-theme] .bg-accent { background-color: rgb(var(--c-accent)); }
+[data-theme] .bg-accent\/10 { background-color: rgb(var(--c-accent) / 0.1); }
+[data-theme] .bg-accent\/12 { background-color: rgb(var(--c-accent) / 0.12); }
+[data-theme] .bg-accent\/15 { background-color: rgb(var(--c-accent) / 0.15); }
+[data-theme] .bg-amber\/10 { background-color: rgb(var(--c-amber) / 0.1); }
+[data-theme] .bg-bg\/95 { background-color: rgb(var(--c-bg) / 0.95); }
+[data-theme] .bg-border { background-color: rgb(var(--c-border)); }
+[data-theme] .bg-card { background-color: rgb(var(--c-card)); }
+[data-theme] .bg-card\/70 { background-color: rgb(var(--c-card) / 0.7); }
+[data-theme] .bg-faint { background-color: rgb(var(--c-faint)); }
+[data-theme] .bg-green { background-color: rgb(var(--c-green)); }
+[data-theme] .bg-green\/5 { background-color: rgb(var(--c-green) / 0.05); }
+[data-theme] .bg-green\/10 { background-color: rgb(var(--c-green) / 0.1); }
+[data-theme] .bg-green\/15 { background-color: rgb(var(--c-green) / 0.15); }
+[data-theme] .bg-input { background-color: rgb(var(--c-input)); }
+[data-theme] .bg-on-accent\/10 { background-color: rgb(var(--c-on-accent) / 0.1); }
+[data-theme] .bg-on-accent\/20 { background-color: rgb(var(--c-on-accent) / 0.2); }
+[data-theme] .bg-on-accent\/50 { background-color: rgb(var(--c-on-accent) / 0.5); }
+[data-theme] .bg-red { background-color: rgb(var(--c-red)); }
+[data-theme] .bg-red\/10 { background-color: rgb(var(--c-red) / 0.1); }
+[data-theme] .bg-red\/12 { background-color: rgb(var(--c-red) / 0.12); }
+[data-theme] .bg-scrim\/50 { background-color: rgb(var(--c-scrim) / 0.5); }
+[data-theme] .bg-surface { background-color: rgb(var(--c-surface)); }
+[data-theme] .bg-surface\/50 { background-color: rgb(var(--c-surface) / 0.5); }
+[data-theme] .bg-surface\/60 { background-color: rgb(var(--c-surface) / 0.6); }
+[data-theme] .bg-surface\/70 { background-color: rgb(var(--c-surface) / 0.7); }
+[data-theme] .border-accent\/35 { border-color: rgb(var(--c-accent) / 0.35); }
+[data-theme] .border-accent\/40 { border-color: rgb(var(--c-accent) / 0.4); }
+[data-theme] .border-accent\/50 { border-color: rgb(var(--c-accent) / 0.5); }
+[data-theme] .border-amber\/40 { border-color: rgb(var(--c-amber) / 0.4); }
+[data-theme] .border-border { border-color: rgb(var(--c-border)); }
+[data-theme] .border-border\/40 { border-color: rgb(var(--c-border) / 0.4); }
+[data-theme] .border-border\/50 { border-color: rgb(var(--c-border) / 0.5); }
+[data-theme] .border-border\/60 { border-color: rgb(var(--c-border) / 0.6); }
+[data-theme] .border-border\/70 { border-color: rgb(var(--c-border) / 0.7); }
+[data-theme] .border-border\/80 { border-color: rgb(var(--c-border) / 0.8); }
+[data-theme] .border-green\/30 { border-color: rgb(var(--c-green) / 0.3); }
+[data-theme] .border-green\/35 { border-color: rgb(var(--c-green) / 0.35); }
+[data-theme] .border-green\/40 { border-color: rgb(var(--c-green) / 0.4); }
+[data-theme] .border-green\/50 { border-color: rgb(var(--c-green) / 0.5); }
+[data-theme] .border-on-accent\/15 { border-color: rgb(var(--c-on-accent) / 0.15); }
+[data-theme] .border-on-accent\/50 { border-color: rgb(var(--c-on-accent) / 0.5); }
+[data-theme] .border-red\/35 { border-color: rgb(var(--c-red) / 0.35); }
+[data-theme] .border-red\/40 { border-color: rgb(var(--c-red) / 0.4); }
+[data-theme] .ring-red\/25 { --tw-ring-color: rgb(var(--c-red) / 0.25); }
+[data-theme] .text-accent { color: rgb(var(--c-accent)); }
+[data-theme] .text-amber { color: rgb(var(--c-amber)); }
+[data-theme] .text-faint { color: rgb(var(--c-faint)); }
+[data-theme] .text-green { color: rgb(var(--c-green)); }
+[data-theme] .text-muted { color: rgb(var(--c-muted)); }
+[data-theme] .text-on-accent { color: rgb(var(--c-on-accent)); }
+[data-theme] .text-red { color: rgb(var(--c-red)); }
+[data-theme] .text-text { color: rgb(var(--c-text)); }
+[data-theme] .text-text\/75 { color: rgb(var(--c-text) / 0.75); }
+[data-theme] .focus\:border-accent\/70:focus { border-color: rgb(var(--c-accent) / 0.7); }
+[data-theme] .hover\:bg-accent\/25:hover { background-color: rgb(var(--c-accent) / 0.25); }
+[data-theme] .hover\:bg-green\/20:hover { background-color: rgb(var(--c-green) / 0.2); }
+[data-theme] .hover\:bg-red\/10:hover { background-color: rgb(var(--c-red) / 0.1); }
+[data-theme] .hover\:bg-surface:hover { background-color: rgb(var(--c-surface)); }
+[data-theme] .hover\:bg-surface\/60:hover { background-color: rgb(var(--c-surface) / 0.6); }
+[data-theme] .hover\:bg-surface\/70:hover { background-color: rgb(var(--c-surface) / 0.7); }
+[data-theme] .hover\:border-accent\/50:hover { border-color: rgb(var(--c-accent) / 0.5); }
+[data-theme] .hover\:border-accent\/60:hover { border-color: rgb(var(--c-accent) / 0.6); }
+[data-theme] .hover\:border-faint\/50:hover { border-color: rgb(var(--c-faint) / 0.5); }
+[data-theme] .hover\:border-faint\/60:hover { border-color: rgb(var(--c-faint) / 0.6); }
+[data-theme] .hover\:text-accent:hover { color: rgb(var(--c-accent)); }
+[data-theme] .hover\:text-red:hover { color: rgb(var(--c-red)); }
+[data-theme] .hover\:text-text:hover { color: rgb(var(--c-text)); }
+
+[data-theme] select {
+  background-color: rgb(var(--c-input));
+  color: rgb(var(--c-text));
+}
+[data-theme] input,
+[data-theme] textarea {
+  background-color: rgb(var(--c-input));
+  color: rgb(var(--c-text));
+}
+[data-theme] kbd {
+  background-color: rgb(var(--c-surface));
+  color: rgb(var(--c-muted));
+  border-color: rgb(var(--c-border));
+}
+[data-theme] h1, [data-theme] h2, [data-theme] h3, [data-theme] h4 {
+  color: rgb(var(--c-text));
+}

@@ -91,6 +91,9 @@ export const CATEGORY_COLORS = {
   Cashback: '#4cb944',
   Payments: '#7c8aa0',
   Miscellaneous: '#8fa0b5',
+  // Monthly chart roll-up bucket: fixed muted grey so legend, bars and
+  // tooltip agree in both themes and it never reads as a real category.
+  Other: '#94a3b8',
 }
 
 // Full category list (mirrors backend categorizer rules) for inline editing.

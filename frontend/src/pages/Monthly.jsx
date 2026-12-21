@@ -7,7 +7,7 @@ import {
   Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
   selectClass, thClass, tdClass, rowClass,
 } from '../components/Common'
-import { StackedAreaChart } from '../components/Charts'
+import { StackedBarChart } from '../components/Charts'
 import { SectionHeader, Stagger } from '../components/ui'
 
 export default function Monthly() {
@@ -86,7 +86,10 @@ export default function Monthly() {
       return out
     })
     const data = sorted.map((row) => {
+      // Zero-fill every series so legend, stack order and tooltip are
+      // the same for every month (a missing key drops the series).
       const out = { month: row.month, __total: 0 }
+      for (const cat of series) out[cat] = 0
       let other = 0
       for (const cat of categories) {
         if (row[cat] == null) continue
@@ -149,9 +152,9 @@ export default function Monthly() {
 
       <Card
         title="Spend by Category"
-        subtitle="Top 5 categories plus Other; the accent line is each month’s total. Every month in range is labelled."
+        subtitle="Stacked bars for the top 5 categories plus Other (everything else); the accent line is each month’s total. Every month in range is labelled."
       >
-        <StackedAreaChart
+        <StackedBarChart
           data={chartData}
           categories={chartCategories}
           onMonthClick={loadMonth}
@@ -162,8 +165,8 @@ export default function Monthly() {
 
       {/* Category x month heatmap: intensity = share of the hottest cell. */}
       <SectionHeader
-        title="Category heatmap"
-        subtitle="Darker cells mean heavier spend for that category in that month. Click a cell to expand the month."
+        title="Category heatmap — top 8 categories"
+        subtitle="The 8 highest-spend categories in range. Darker cells mean heavier spend that month; a dashed “—” cell means no spend. Click a cell to expand the month."
       />
       <section className="surface max-w-full overflow-x-auto rounded-[22px] border border-border/70 p-4">
         {(() => {
@@ -211,14 +214,23 @@ export default function Monthly() {
                           <button
                             type="button"
                             onClick={() => loadMonth(d.month)}
-                            aria-label={`${cat}, ${formatMonth(d.month)}: ${formatRupee(value)}`}
-                            title={`${cat} · ${formatMonth(d.month)} · ${formatRupee(value)}`}
+                            aria-label={value
+                              ? `${cat}, ${formatMonth(d.month)}: ${formatRupee(value)}`
+                              : `${cat}, ${formatMonth(d.month)}: no spend`}
+                            title={value
+                              ? `${cat} · ${formatMonth(d.month)} · ${formatRupee(value)}`
+                              : `${cat} · ${formatMonth(d.month)} · no spend`}
                             className="font-data block h-10 w-full min-w-[52px] rounded-[10px] px-1 text-[11.5px] font-semibold transition-transform hover:scale-[1.04]"
-                            style={{
-                              background: value
-                                ? `color-mix(in srgb, ${colorFor(cat, ri)} ${Math.round(14 + intensity * 76)}%, rgb(var(--c-card)))`
-                                : 'rgb(var(--c-surface))',
+                            style={value ? {
+                              background: `color-mix(in srgb, ${colorFor(cat, ri)} ${Math.round(14 + intensity * 76)}%, rgb(var(--c-card)))`,
                               color: intensity > 0.55 ? 'rgb(var(--c-on-accent))' : 'rgb(var(--c-muted))',
+                            } : {
+                              // Zero is not a small value: dashed, muted
+                              // and translucent in both themes.
+                              background: 'transparent',
+                              border: '1px dashed rgb(var(--c-border))',
+                              color: 'rgb(var(--c-faint))',
+                              opacity: 0.55,
                             }}
                           >
                             {value ? formatRupee(value).replace('₹', '₹') : '—'}

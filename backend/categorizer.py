@@ -6,6 +6,7 @@ retroactively when added.
 """
 
 import re
+from functools import lru_cache
 
 try:
     from backend import db
@@ -265,6 +266,16 @@ def _display_token(token):
 
 
 def normalize_merchant(description):
+    # Pure function of the description; statement descriptions repeat a
+    # lot across months, and merchant grouping / EMI detection / rule
+    # matching call this per transaction.
+    if isinstance(description, str):
+        return _normalize_merchant_cached(description)
+    return _normalize_merchant_cached(str(description or ''))
+
+
+@lru_cache(maxsize=8192)
+def _normalize_merchant_cached(description):
     """Return a clean display/grouping name for a raw statement description.
 
     Strips payment-gateway prefixes (``RSP*``, ``PAYU*``, ``RAZORPAY*``,

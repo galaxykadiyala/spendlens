@@ -24,10 +24,11 @@ dashboard aggregates.
 """
 
 try:
-    from backend import categorizer
+    from backend import categorizer, db
     from backend.txn_types import annotate_credit_types, normalize_type
 except ImportError:  # running from inside backend/
     import categorizer
+    import db
     from txn_types import annotate_credit_types, normalize_type
 
 
@@ -80,7 +81,29 @@ def effective_categories(transactions):
     Returns ``(category_by_id, matched_refund_ids)``. ``transactions``
     should already be annotated (see :func:`annotate_transactions`);
     unannotated rows are annotated here first.
+
+    Cached per data version: read-time categorization scans every
+    keyword rule per row, and nearly every aggregate endpoint (plus
+    the transactions page) needs this map. The fingerprint covers
+    every row field the computation reads, so a synthetic/different
+    row set never hits another set's entry; user-rule edits bump the
+    data version via the category_overrides trigger.
     """
+    fingerprint = tuple(
+        (t.get("id"), t.get("card"), t.get("date"), t.get("description"),
+         t.get("category"), t.get("confidence"), t.get("txn_type"),
+         t.get("effective_txn_type"), t.get("is_credit"), t.get("amount"),
+         t.get("refund_matched"), t.get("matched_debit_id"),
+         t.get("user_refund_pair"))
+        for t in transactions or []
+    )
+    return db.cached_payload(
+        ("effective_categories", fingerprint),
+        lambda: _effective_categories_uncached(transactions),
+    )
+
+
+def _effective_categories_uncached(transactions):
     if any(not t.get("effective_txn_type") for t in transactions):
         transactions = annotate_transactions(transactions)
     overrides = categorizer.user_overrides()

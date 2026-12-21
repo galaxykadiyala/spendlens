@@ -9,6 +9,7 @@ const LINKS = [
   { to: '/cards', label: 'Cards' },
   { to: '/merchants', label: 'Merchants' },
   { to: '/rewards', label: 'Rewards' },
+  { to: '/emi', label: 'EMI' },
   { to: '/transactions', label: 'Transactions' },
   { to: '/insights', label: 'Insights' },
   { to: '/review', label: 'Review Queue' },

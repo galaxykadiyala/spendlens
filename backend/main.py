@@ -38,7 +38,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
-    from backend import db, parser, categorizer
+    from backend import db, parser, categorizer, emi
     from backend.txn_types import (
         aggregate as aggregate_types,
         empty_totals,
@@ -50,6 +50,7 @@ except ImportError:  # running from inside backend/
     import db
     import parser
     import categorizer
+    import emi
     from txn_types import (
         aggregate as aggregate_types,
         empty_totals,
@@ -497,6 +498,17 @@ def get_cards():
             "categories": categories,
         })
     return result
+
+
+@app.get("/api/emi")
+def get_emi():
+    """Derived EMI plans: schedule, monthly outflow and remaining estimate.
+
+    Computed from stored transactions on each request (no separate table),
+    so exclusions apply immediately. Possible original-purchase + EMI
+    double counts are flagged per plan, never silently excluded.
+    """
+    return emi.build_emi_plans(db.all_transactions())
 
 
 @app.get("/api/insights")

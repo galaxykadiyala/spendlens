@@ -13,6 +13,7 @@ export const api = {
   monthly: () => client.get('/api/monthly').then((r) => r.data),
   merchants: () => client.get('/api/merchants').then((r) => r.data),
   cards: () => client.get('/api/cards').then((r) => r.data),
+  emi: () => client.get('/api/emi').then((r) => r.data),
   insights: () => client.get('/api/insights').then((r) => r.data),
   recategorize: (body) => client.post('/api/recategorize', body).then((r) => r.data),
   reviewQueue: () => client.get('/api/review-queue').then((r) => r.data),

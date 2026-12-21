@@ -1,0 +1,149 @@
+"""Tests for EMI detection / derived plans — synthetic rows only."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from backend.emi import build_emi_plans, detect_emi
+
+
+def row(id_, date, description, amount, card="Example Card", **kw):
+    return {"id": id_, "date": date, "description": description,
+            "amount": amount, "card": card, **kw}
+
+
+def test_detect_counter_and_merchant():
+    meta = detect_emi(row(1, "2026-02-10", "EXAMPLE STORE EMI 3/12", 1000))
+    assert meta == {"merchant": "Example Store", "component": "combined",
+                    "instalment_no": 3, "tenure_months": 12}
+
+
+def test_detect_instalment_spellings_and_tenure():
+    meta = detect_emi(row(1, "2026-02-10",
+                          "EXAMPLE STORE INSTALMENT 03 OF 12", 1000))
+    assert meta["instalment_no"] == 3 and meta["tenure_months"] == 12
+    meta = detect_emi(row(2, "2026-02-10", "12 MONTH EMI EXAMPLE STORE", 1000))
+    assert meta["instalment_no"] is None and meta["tenure_months"] == 12
+    meta = detect_emi(row(3, "2026-02-10", "EXAMPLE STORE INSTALLMENT 2/6", 1000))
+    assert meta["instalment_no"] == 2 and meta["tenure_months"] == 6
+
+
+def test_detect_principal_interest_split():
+    p = detect_emi(row(1, "2026-02-10", "EMI PRINCIPAL EXAMPLE STORE", 900))
+    i = detect_emi(row(2, "2026-02-10", "EMI INTEREST EXAMPLE STORE", 100))
+    assert p["component"] == "principal" and i["component"] == "interest"
+    assert p["merchant"] == i["merchant"] == "Example Store"
+
+
+def test_detect_via_raw_description_badge():
+    # Some parsers strip an "EMI" badge from the cleaned description; the
+    # raw statement line still carries it.
+    meta = detect_emi(row(1, "2026-02-10", "EXAMPLE STORE", 1000,
+                          raw_description="10/02/2026 EMI EXAMPLE STORE 1,000.00"))
+    assert meta is not None and meta["merchant"] == "Example Store"
+
+
+def test_non_emi_rows_not_detected():
+    assert detect_emi(row(1, "2026-02-10", "INSURANCE PREMIUM", 500)) is None
+    assert detect_emi(row(2, "2026-02-10", "EXAMPLE STORE", 500)) is None
+    # EMI fees / reversals / credits are not instalment debits.
+    assert detect_emi(row(3, "2026-02-10", "EMI CONVERSION FEE", 199)) is None
+    assert detect_emi(row(4, "2026-02-10", "EXAMPLE STORE EMI REVERSAL", 1000)) is None
+    assert detect_emi(row(5, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000,
+                          is_credit=1)) is None
+
+
+def test_plan_grouping_schedule_and_remaining():
+    rows = [
+        row(1, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+        row(2, "2026-03-10", "EMI PRINCIPAL EXAMPLE STORE", 920),
+        row(3, "2026-03-10", "EMI INTEREST EXAMPLE STORE", 80),
+        row(4, "2026-04-10", "EXAMPLE STORE EMI 3/12", 1000),
+        row(5, "2026-04-12", "OTHER SHOP EMI 1/6", 500, card="Sample Card"),
+    ]
+    data = build_emi_plans(rows, today="2026-04-20")
+    assert data["summary"]["plan_count"] == 2
+    assert data["summary"]["active_plans"] == 2
+    assert data["summary"]["monthly_outflow"] == 1500
+
+    plan = next(p for p in data["plans"] if p["merchant"] == "Example Store")
+    assert plan["status"] == "active"
+    assert plan["instalments_seen"] == 3
+    assert plan["tenure_months"] == 12
+    assert plan["remaining_instalments"] == 9
+    assert plan["remaining_amount_estimate"] == 9000
+    assert plan["total_paid"] == 3000
+    assert plan["principal_paid"] == 920 and plan["interest_paid"] == 80
+    assert plan["next_expected_month"] == "2026-05"
+    march = plan["schedule"][1]
+    assert march["amount"] == 1000
+    assert march["principal"] == 920 and march["interest"] == 80
+    assert march["transaction_ids"] == [2, 3]
+    # Projected outflow starts next month and steps down as plans end.
+    assert data["projected_monthly"][0] == {"month": "2026-05", "amount": 1500}
+
+
+def test_completed_and_unknown_remaining():
+    rows = [
+        row(1, "2026-01-10", "EXAMPLE STORE EMI 6/6", 1000),
+        row(2, "2025-01-10", "OLD SHOP EMI", 700),
+    ]
+    data = build_emi_plans(rows, today="2026-02-01")
+    done = next(p for p in data["plans"] if p["merchant"] == "Example Store")
+    assert done["status"] == "completed"
+    assert done["remaining_instalments"] == 0
+    assert done["next_expected_month"] is None
+    old = next(p for p in data["plans"] if p["merchant"] == "Old Shop")
+    assert old["remaining_instalments"] is None
+    assert old["status"] == "unknown"
+    assert data["summary"]["monthly_outflow"] == 0
+
+
+def test_double_count_flagged_not_excluded():
+    rows = [
+        # Original purchase, then EMI debits for the same merchant.
+        row(1, "2026-01-10", "EXAMPLE STORE", 12000),
+        row(2, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+        row(3, "2026-03-10", "EXAMPLE STORE EMI 2/12", 1000),
+        # Unrelated same-merchant spend: not near the full EMI value.
+        row(4, "2026-03-15", "EXAMPLE STORE", 250),
+    ]
+    data = build_emi_plans(rows, today="2026-03-20")
+    plan = data["plans"][0]
+    assert data["summary"]["flagged_plans"] == 1
+    risk = plan["double_count_risk"]
+    assert risk["level"] == "review"
+    assert [c["transaction_id"] for c in risk["candidates"]] == [1]
+    # Flagging only: totals still count every EMI debit as parsed.
+    assert plan["total_paid"] == 2000
+
+
+def test_no_flag_for_plain_emi_plan():
+    rows = [row(1, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+            row(2, "2026-02-12", "EXAMPLE STORE", 300)]
+    data = build_emi_plans(rows, today="2026-02-20")
+    assert data["plans"][0]["double_count_risk"] is None
+
+
+def test_empty():
+    data = build_emi_plans([], today="2026-02-20")
+    assert data["plans"] == [] and data["summary"]["monthly_outflow"] == 0
+
+
+def test_api_emi_route(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "spendlens.db"))
+    from backend import db, main
+
+    db.init_db()
+    db.insert_transactions([
+        {**row(1, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+         "raw_description": "EXAMPLE STORE EMI 1/12",
+         "category": "Shopping", "source_file": "statement-a.pdf"},
+        {**row(2, "2026-02-12", "EXAMPLE CAFE", 300),
+         "raw_description": "EXAMPLE CAFE",
+         "category": "Food & Dining", "source_file": "statement-a.pdf"},
+    ])
+    data = main.get_emi()
+    assert data["summary"]["plan_count"] == 1
+    assert data["plans"][0]["merchant"] == "Example Store"
+    assert data["plans"][0]["remaining_instalments"] == 11

@@ -4,3 +4,4 @@ pdfplumber
 python-dotenv
 pandas
 anthropic
+pikepdf

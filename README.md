@@ -25,12 +25,38 @@ A dark, local dashboard with:
 ## Prerequisites
 
 - **Python 3.11+**
-- **Node.js 18+** and npm
+- **Node.js 18+** and npm — needed for the first frontend build and for
+  frontend development; once `frontend/dist` is built, running SpendLens
+  needs only Python
 - (optional) `qpdf` if you need to bulk-unlock password-protected PDFs
 
 ---
 
-## Setup
+## Quickstart (one command)
+
+```bash
+git clone https://github.com/YOUR_USERNAME/spendlens
+cd spendlens
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # optional; defaults work, edit to customize
+./run.sh                    # or: make run
+```
+
+Open **http://127.0.0.1:8000**. `run.sh` checks your Python version,
+builds the frontend into `frontend/dist` if it isn't built yet (installing
+npm dependencies first when needed), and serves the dashboard and API from
+one process. A missing `.env` is just a reminder, not an error — the
+defaults are fine to start with. Useful variants:
+
+```bash
+./run.sh --rebuild          # force a fresh frontend build
+PORT=9000 ./run.sh          # serve on another port (HOST also works)
+```
+
+The manual steps below are the same thing, spelled out.
+
+## Setup (manual)
 
 ```bash
 git clone https://github.com/YOUR_USERNAME/spendlens
@@ -95,7 +121,19 @@ Use `--clear` instead for a clean rebuild — recommended if a parser label fix 
 - **Statement reconciliation** — for each file, the statement header (total due, minimum due, due date, period) is extracted where possible and stored alongside the parsed total. The parse summary reports `ok` (parsed spend within ₹100 / 2% of total due), `warn` (larger gap — worth checking for missed pages, though a previous balance or payments also cause gaps), and `unknown` (no total due found). Records are available at `GET /api/statements`, and `/api/summary` includes `due_soon` (latest statement per card, soonest due date first).
 - **Merchant normalization** — gateway prefixes (`RSP*`, `PAYU*`, `RAZORPAY*`, …), city suffixes, and reference numbers are stripped for categorization and merchant grouping, so `RSP*SWIGGY BENGALURU IN` and `SWIGGY` count as one merchant. Stored descriptions are unchanged.
 
-## Run (two terminals)
+## Run
+
+**One command** (production-style, single process on port 8000):
+
+```bash
+./run.sh        # or: make run
+```
+
+This serves the built frontend and the API together at
+**http://127.0.0.1:8000** (interactive API docs at `/docs`). The frontend
+is rebuilt only when `frontend/dist` is missing, or with `./run.sh --rebuild`.
+
+**Development (two terminals, hot reload):**
 
 **Terminal 1 — backend API** (from the repo root, venv active):
 
@@ -127,8 +165,7 @@ cd frontend && npm install && cd ..
 cp .env.example .env                 # set income / API key again
 mkdir -p data/statements             # copy your unlocked PDFs back in
 python parse.py --folder ./data/statements --clear
-uvicorn backend.main:app --reload    # terminal 1
-cd frontend && npm run dev           # terminal 2
+./run.sh                             # builds the frontend, serves on :8000
 ```
 
 Your statements and the parsed `spendlens.db` don't travel with the repo — copy the PDFs over and re-parse (or copy `data/spendlens.db` manually if you want the exact same DB).
@@ -294,6 +331,25 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 3. Map the card name → your function in `CARD_PARSER`.
 4. Add relevant merchant keywords to `CATEGORY_RULES` in `backend/categorizer.py`.
 5. Test with `test_parser(...)`, then open a PR.
+
+## Roadmap
+
+SpendLens is local-first today: statements, the SQLite database, and all
+parsing stay on your machine. Possible future directions, none of which
+exist yet:
+
+- **Hosted / SaaS option** — an optional managed deployment for people who
+  don't want to run anything locally. This would need authentication,
+  per-user data isolation, and a clear answer on statement handling before
+  it could be offered responsibly.
+- **End-to-end encrypted sync** — sync the database between your own
+  machines with client-side encryption, so the sync server only ever sees
+  ciphertext and the local-first privacy model is preserved.
+- **PWA / mobile** — installable progressive-web-app packaging of the
+  dashboard for phones, likely building on the encrypted-sync work.
+
+Until then, the supported way to use SpendLens on another machine is the
+clone-and-re-parse flow above (or copying `data/spendlens.db` yourself).
 
 ## Privacy
 

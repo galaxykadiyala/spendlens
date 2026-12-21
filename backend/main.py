@@ -3,6 +3,11 @@
 Reads transactions from the local SQLite DB and serves aggregates for the
 dashboard. No network calls, no telemetry. CORS is opened for the Vite dev
 server at http://localhost:5173.
+
+Production mode (``SPENDLENS_SERVE_FRONTEND=1``, set by ``run.sh``) also
+serves the built frontend from ``frontend/dist`` on the same port, with an
+SPA fallback for client-side routes. Without that flag nothing changes:
+the Vite dev server serves the frontend and proxies ``/api`` here.
 """
 
 import os
@@ -27,8 +32,10 @@ except Exception:
 
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from backend import db, parser, categorizer
@@ -872,4 +879,81 @@ def export_csv():
 
 @app.get("/")
 def root():
+    """API info in dev mode; the built dashboard in production mode."""
+    index = _frontend_index()
+    if index is not None:
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
     return {"name": "SpendLens API", "version": "1.0", "docs": "/docs"}
+
+
+# --------------------------------------------------------------------------- #
+# Production frontend serving (opt-in via SPENDLENS_SERVE_FRONTEND=1)
+# --------------------------------------------------------------------------- #
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _serve_frontend_enabled():
+    return os.environ.get("SPENDLENS_SERVE_FRONTEND", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def frontend_dist_dir():
+    """Built-frontend directory (``FRONTEND_DIST`` overrides the default)."""
+    return os.environ.get(
+        "FRONTEND_DIST", os.path.join(_REPO_ROOT, "frontend", "dist")
+    )
+
+
+def _frontend_index():
+    """Path to dist/index.html when production serving is on and built."""
+    if not _serve_frontend_enabled():
+        return None
+    index = os.path.join(frontend_dist_dir(), "index.html")
+    return index if os.path.isfile(index) else None
+
+
+class SPAStaticFiles(StaticFiles):
+    """Static files with an SPA fallback.
+
+    Unknown non-API paths return ``index.html`` so client-side routes
+    (e.g. ``/transactions``) survive a refresh or deep link. Unknown
+    ``/api/...`` paths stay JSON 404s — API clients must never receive
+    HTML for a mistyped endpoint.
+    """
+
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            normalized = path.replace(os.sep, "/").lstrip("/")
+            if normalized == "api" or normalized.startswith("api/"):
+                return JSONResponse({"detail": "Not Found"}, status_code=404)
+            index = os.path.join(str(self.directory), "index.html")
+            if os.path.isfile(index):
+                return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            raise
+
+
+def mount_frontend(target_app, dist_dir=None):
+    """Mount the built frontend at ``/`` on ``target_app``.
+
+    Must be called after every API route is registered so the API (and
+    ``/docs``) take precedence over the static mount. Returns True when
+    mounted, False when there is no build to serve.
+    """
+    dist_dir = dist_dir or frontend_dist_dir()
+    if not os.path.isfile(os.path.join(dist_dir, "index.html")):
+        return False
+    target_app.mount(
+        "/", SPAStaticFiles(directory=dist_dir, html=True), name="frontend"
+    )
+    return True
+
+
+# Registered last, after all API routes, so /api/* and /docs win over the
+# static mount. In dev mode (flag unset) nothing is mounted at all.
+if _serve_frontend_enabled():
+    mount_frontend(app)

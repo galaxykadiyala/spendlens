@@ -30,8 +30,7 @@ _PAYMENT_PATTERNS = (
     r"thank\s+you.*payment",
     r"payment\s*[-\u2013\u2014]\s*thank",
     r"\bbbPS\b",
-    r"bill\s*desk\s+payment",
-    r"billdesk.*payment",
+    r"bill\s*desk.*(?:payment|pymt|paid)",
     r"\bcc\s+payment\b",
     r"card\s+payment",
     r"bill\s+payment",
@@ -89,6 +88,11 @@ _INTEREST_PATTERNS = (
     r"interest\s+charges",
     r"revolving\s+interest",
     r"late\s+payment\s+interest",
+    # "INT" rows are the interest component of an EMI, printed as their
+    # own row — interest, not a purchase or a fee.
+    r"^\s*int\s+\d",
+    r"\b(?:mer\s+)?emi\s+int\b",
+    r"\bint\s+emi\b",
 )
 _FEE_PATTERNS = (
     r"annual\s+fee",

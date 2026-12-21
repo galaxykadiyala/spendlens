@@ -331,3 +331,55 @@ def test_emi_dismissal_survives_clear_all(tmp_path, monkeypatch):
     db.save_emi_review("exampleplanid", "dismissed")
     db.clear_all()
     assert db.get_emi_reviews() == {"exampleplanid": "dismissed"}
+
+
+def test_mer_emi_confirmed_principal():
+    # "MER EMI" is merchant-EMI statement wording: confirmed on its
+    # own, reference or not, main table or not.
+    meta = detect_emi(row(1, "2026-02-10", "MER EMI EXAMPLE STORE 123456789",
+                          1000, section="transactions", emi_flag=0))
+    assert meta["confidence"] == "confirmed"
+    assert meta["merchant"] == "Example Store"
+    assert meta["component"] == "combined"
+    assert meta["reference"] == "123456789"
+    assert "merchant EMI" in meta["signals"]
+    meta = detect_emi(row(2, "2026-02-10", "MER EMI EXAMPLE STORE", 1000))
+    assert meta["confidence"] == "confirmed" and meta["reference"] is None
+
+
+def test_int_row_linked_to_emi_plan_by_reference():
+    rows = [
+        row(1, "2026-02-10", "MER EMI EXAMPLE STORE 123456789", 1000),
+        row(2, "2026-02-10", "INT 123456789", 85),
+        row(3, "2026-03-10", "MER EMI EXAMPLE STORE 123456789", 1000),
+        row(4, "2026-03-10", "INT 123456789", 70),
+    ]
+    data = build_emi_plans(rows, today="2026-03-20")
+    assert data["summary"]["plan_count"] == 1
+    plan = data["plans"][0]
+    assert plan["merchant"] == "Example Store"
+    assert plan["interest_paid"] == 155
+    assert plan["total_paid"] == 2155
+    assert plan["schedule"][0]["interest"] == 85
+    assert plan["schedule"][0]["amount"] == 1085
+
+
+def test_int_row_linked_by_date_proximity_and_orphan_dropped():
+    rows = [
+        row(1, "2026-02-10", "MER EMI EXAMPLE STORE", 1000),
+        row(2, "2026-02-12", "INT 999888777", 85),
+    ]
+    data = build_emi_plans(rows, today="2026-02-20")
+    assert data["summary"]["plan_count"] == 1
+    assert data["plans"][0]["interest_paid"] == 85
+    # An INT row with no matching instalment is not a plan of its own.
+    data = build_emi_plans([row(1, "2026-02-10", "INT 999888777", 85)],
+                           today="2026-02-20")
+    assert data["plans"] == [] and data["possible_plans"] == []
+
+
+def test_int_row_typed_interest_not_spend_or_fee():
+    from backend.txn_types import classify_transaction
+    assert classify_transaction("INT 123456789") == "interest"
+    assert classify_transaction("MER EMI INT 123456789") == "interest"
+    assert classify_transaction("MER EMI EXAMPLE STORE 123456789") == "debit"

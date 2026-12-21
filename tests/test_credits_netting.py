@@ -47,7 +47,7 @@ def _types(rows):
 @pytest.mark.parametrize("desc,is_credit,expected", [
     ("AMAZON", False, "debit"),
     ("AMAZON REFUND", True, "refund"),
-    ("MERCHANT NAME", True, "refund"),
+    ("MERCHANT NAME", True, "unmatched_credit"),
     ("CASHBACK EARNED", True, "cashback"),
     ("STATEMENT CREDIT", True, "cashback"),
     ("FUEL SURCHARGE REVERSAL", True, "reversal"),
@@ -277,8 +277,12 @@ def test_refund_does_not_dedupe_against_purchase(fresh_db):
     assert db.insert_transactions_detailed(
         [_row(), _row(txn_type="refund")]) == (0, 2)
     rows = db.all_transactions()
-    assert sorted(r["txn_type"] for r in rows) == ["debit", "refund"]
-    assert [r for r in rows if r["txn_type"] == "refund"][0]["is_credit"] == 1
+    assert sorted(r["txn_type"] for r in rows) == ["debit", "unmatched_credit"]
+    credit = [r for r in rows if r["txn_type"] == "unmatched_credit"][0]
+    assert credit["is_credit"] == 1
+    # Matched to the identical debit at read time, so it nets as refund.
+    assert credit["effective_txn_type"] == "refund"
+    assert credit["refund_matched"] is True
 
 
 def test_migration_types_existing_rows_and_preserves_twins(tmp_path, monkeypatch):
@@ -347,24 +351,32 @@ def test_api_net_spend_and_refund_category_matching(fresh_db):
 
     summary = main.get_summary()
     assert summary["gross_spend"] == 1000.0
-    assert summary["refunds_total"] == 1200.0
-    assert summary["net_spend"] == -250.0
-    assert summary["total_spend"] == -250.0
+    # Only the matched refund nets; the unmatched credit is excluded
+    # from net spend and surfaced for review instead.
+    assert summary["refunds_total"] == 1000.0
+    assert summary["unmatched_credits_total"] == 200.0
+    assert summary["unmatched_credit_count"] == 1
+    assert summary["unmatched_credits"][0]["amount"] == 200.0
+    assert summary["credit_audit_by_month"]["2026-04"] == {
+        "refunds_netted": 1000.0, "payments_excluded": 2000.0,
+        "unmatched_credits": 200.0, "unmatched_credit_count": 1}
+    assert summary["net_spend"] == -50.0
+    assert summary["total_spend"] == -50.0
     assert summary["fees_total"] == 500.0
-    assert summary["net_cost"] == 250.0
+    assert summary["net_cost"] == 450.0
     assert summary["payments_total"] == 2000.0
-    assert summary["refunds_by_month"] == {"2026-04": 1200.0}
-    assert summary["refunds_by_card"] == {"Example Card": 1200.0}
-    # Matched refund nets in Shopping; unmatched stays in Refunds.
-    assert summary["refunds_by_category"] == {"Shopping": 1000.0, "Refunds": 200.0}
+    assert summary["refunds_by_month"] == {"2026-04": 1000.0}
+    assert summary["refunds_by_card"] == {"Example Card": 1000.0}
+    assert summary["refunds_by_category"] == {"Shopping": 1000.0}
     assert summary["matched_refund_count"] == 1
 
     categories = {c["category"]: c for c in main.get_categories()}
     assert categories["Shopping"]["total"] == 0.0
     assert categories["Shopping"]["gross_spend"] == 1000.0
     assert categories["Shopping"]["refunds"] == 1000.0
-    assert categories["Refunds"]["total"] == -200.0
+    assert categories["Refunds"]["total"] == 0.0
     assert categories["Refunds"]["refund_unmatched"] == 200.0
+    assert categories["Refunds"]["unmatched_credits"] == 200.0
     assert categories["Fees & Charges"]["fees"] == 500.0
     assert categories["Fees & Charges"]["net_cost"] == 500.0
 
@@ -373,9 +385,10 @@ def test_api_net_spend_and_refund_category_matching(fresh_db):
     assert monthly[("2026-04", "Shopping")]["refunds"] == 1000.0
 
     cards = main.get_cards()
-    assert cards[0]["net_spend"] == -250.0
-    assert cards[0]["refunds"] == 1200.0
-    assert cards[0]["net_cost"] == 250.0
+    assert cards[0]["net_spend"] == -50.0
+    assert cards[0]["refunds"] == 1000.0
+    assert cards[0]["unmatched_credits"] == 200.0
+    assert cards[0]["net_cost"] == 450.0
 
     merchants = {m["merchant"]: m for m in main.get_merchants()}
     assert merchants["Amazon"]["net_spend"] == 0.0

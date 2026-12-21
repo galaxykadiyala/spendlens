@@ -105,7 +105,7 @@ def test_payment_wordings_classified_payment(desc):
 
 @pytest.mark.parametrize("desc,expected", [
     ("AMAZON REFUND", "refund"),
-    ("MERCHANT NAME", "refund"),
+    ("MERCHANT NAME", "unmatched_credit"),
     ("CASHBACK EARNED", "cashback"),
 ])
 def test_merchant_credits_still_net(desc, expected):

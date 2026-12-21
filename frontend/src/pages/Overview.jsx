@@ -163,7 +163,7 @@ export default function Overview() {
     const catTotals = {}
     const breakdown = {
       gross: 0, refunds: 0, cashback: 0, reversals: 0,
-      fees: 0, interest: 0, payments: 0, net: 0, netCost: 0,
+      fees: 0, interest: 0, payments: 0, unmatched: 0, net: 0, netCost: 0,
     }
     for (const r of monthly) {
       if (!inRange(r.month)) continue
@@ -179,6 +179,7 @@ export default function Overview() {
       breakdown.fees += Number(r.fees) || 0
       breakdown.interest += Number(r.interest) || 0
       breakdown.payments += Number(r.payments) || 0
+      breakdown.unmatched += Number(r.unmatched_credits) || 0
       breakdown.net += net
       breakdown.netCost += Number(r.net_cost ?? net) || 0
     }
@@ -345,6 +346,11 @@ export default function Overview() {
               <span className="pill">Fees + interest <strong>{formatRupee(view.breakdown.fees + view.breakdown.interest)}</strong></span>
               <span className="pill">Net cost <strong>{formatRupee(view.breakdown.netCost)}</strong></span>
               <span className="pill">Payments excluded <strong>{formatRupee(view.breakdown.payments)}</strong></span>
+              {view.breakdown.unmatched > 0 && (
+                <span className="pill border-amber/40 bg-amber/10 text-amber">
+                  Unmatched credits excluded <strong>{formatRupee(view.breakdown.unmatched)}</strong>
+                </span>
+              )}
             </div>
           </section>
         </Stagger>
@@ -393,6 +399,27 @@ export default function Overview() {
             </span>
           )}
         </div>
+      )}
+
+      {Array.isArray(summary.unmatched_credits) && summary.unmatched_credits.length > 0 && (
+        <section className="surface mt-4 rounded-[22px] border border-amber/40 p-5" aria-label="Unmatched credits needing review">
+          <p className="text-sm font-semibold text-text">
+            Unmatched credits — excluded from net spend, please review
+          </p>
+          <p className="mt-1 text-[13px] text-faint">
+            These credits have no explicit refund wording and no matching
+            original purchase, so they are not netted. Largest first.
+          </p>
+          <ul className="mt-3 space-y-1.5 text-sm">
+            {summary.unmatched_credits.slice(0, 5).map((c) => (
+              <li key={c.id} className="flex flex-wrap gap-x-3">
+                <span className="font-data font-bold text-text">{formatRupee(c.amount)}</span>
+                <span className="text-muted">{c.description}</span>
+                <span className="text-faint">{c.card} · {c.date}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {dueSoon && <DueSoon items={dueSoon} />}

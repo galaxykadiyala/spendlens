@@ -239,10 +239,11 @@ export const TXN_TYPES = [
   { key: 'fee', label: 'Fee' },
   { key: 'interest', label: 'Interest' },
   { key: 'payment', label: 'Payment' },
+  { key: 'unmatched_credit', label: 'Unmatched credit' },
 ]
 
 export function txnType(t) {
-  return t?.txn_type || (t?.is_credit ? 'refund' : 'debit')
+  return t?.txn_type || (t?.is_credit ? 'unmatched_credit' : 'debit')
 }
 
 export function txnTypeLabel(t) {

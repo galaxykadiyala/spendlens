@@ -139,6 +139,8 @@ def build_month_report(month=None, today=None):
         f"| **Net cost** (net spend + fees + interest) | "
         f"**{_inr(totals['net_cost'])}** |",
         f"| Bill payments (not spend) | {_inr(totals['payments'])} |",
+        f"| Unmatched credits (excluded, review) | "
+        f"{_inr(totals.get('unmatched_credits', 0.0))} |",
         "",
     ]
 

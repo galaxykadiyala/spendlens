@@ -92,6 +92,36 @@ if [ "$REBUILD" -eq 1 ] || [ ! -f "frontend/dist/index.html" ]; then
   )
 fi
 
+# --- Port: if the requested port is busy (e.g. a previous server is still
+# running), pick the next free one instead of crashing in uvicorn. --------
+FREE_PORT="$("$PYTHON_BIN" - "$HOST" "$PORT" <<'PYEOF'
+import socket
+import sys
+
+host, start = sys.argv[1], int(sys.argv[2])
+for port in range(start, start + 50):
+    with socket.socket() as sock:
+        try:
+            sock.bind((host, port))
+        except OSError:
+            continue
+    print(port)
+    break
+else:
+    print("")
+PYEOF
+)"
+if [ -z "$FREE_PORT" ]; then
+  echo "error: no free port found near ${PORT} on ${HOST}." >&2
+  echo "Stop the process using it, or choose another: PORT=9000 ./run.sh" >&2
+  exit 1
+fi
+if [ "$FREE_PORT" != "$PORT" ]; then
+  echo "note: port ${PORT} is already in use (is SpendLens already running?)"
+  echo "      using port ${FREE_PORT} instead."
+  PORT="$FREE_PORT"
+fi
+
 echo "SpendLens running at http://${HOST}:${PORT}  (Ctrl-C to stop)"
 SPENDLENS_SERVE_FRONTEND=1 exec "$PYTHON_BIN" -m uvicorn backend.main:app \
   --host "$HOST" --port "$PORT"

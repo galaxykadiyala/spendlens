@@ -1,20 +1,32 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { Routes, Route, useLocation } from 'react-router-dom'
 import NavBar from './components/NavBar'
 import CommandPalette from './components/CommandPalette'
-import Overview from './pages/Overview'
-import Categories from './pages/Categories'
-import Monthly from './pages/Monthly'
-import Cards from './pages/Cards'
-import Merchants from './pages/Merchants'
-import Transactions from './pages/Transactions'
-import Insights from './pages/Insights'
-import Review from './pages/Review'
-import Rules from './pages/Rules'
-import Rewards from './pages/Rewards'
-import Emi from './pages/Emi'
-import Statements from './pages/Statements'
-import Budgets from './pages/Budgets'
+// Route-level code splitting: each page (and its chart code) loads on
+// first visit instead of inflating the initial bundle.
+const Overview = lazy(() => import('./pages/Overview'))
+const Categories = lazy(() => import('./pages/Categories'))
+const Monthly = lazy(() => import('./pages/Monthly'))
+const Cards = lazy(() => import('./pages/Cards'))
+const Merchants = lazy(() => import('./pages/Merchants'))
+const Transactions = lazy(() => import('./pages/Transactions'))
+const Insights = lazy(() => import('./pages/Insights'))
+const Review = lazy(() => import('./pages/Review'))
+const Rules = lazy(() => import('./pages/Rules'))
+const Rewards = lazy(() => import('./pages/Rewards'))
+const Emi = lazy(() => import('./pages/Emi'))
+const Statements = lazy(() => import('./pages/Statements'))
+const Budgets = lazy(() => import('./pages/Budgets'))
+
+function PageFallback() {
+  return (
+    <div aria-hidden="true">
+      <div className="skeleton animate-shimmer h-3 w-24 rounded-full" />
+      <div className="skeleton animate-shimmer mt-4 h-7 w-36 rounded-lg" />
+      <div className="skeleton animate-shimmer mt-6 h-64 rounded-3xl border border-border/70" />
+    </div>
+  )
+}
 
 export default function App() {
   const [collapsed, setCollapsed] = useState(() => {
@@ -48,6 +60,7 @@ export default function App() {
           key={location.pathname}
           className="animate-fade-up mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 sm:pt-8 lg:pb-10"
         >
+          <Suspense fallback={<PageFallback />}>
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/categories" element={<Categories />} />
@@ -63,6 +76,7 @@ export default function App() {
             <Route path="/statements" element={<Statements />} />
             <Route path="/budgets" element={<Budgets />} />
           </Routes>
+          </Suspense>
         </main>
         <footer className="hidden border-t border-border/60 py-4 lg:block">
           <p className="mx-auto max-w-6xl px-6 text-xs text-faint">

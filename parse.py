@@ -199,6 +199,15 @@ def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=
         print(f"{duplicates_skipped} duplicate transactions skipped "
               f"(already imported / overlapping statements)")
 
+    # Sanity-guard warnings: summary/limit rows or misread dates dropped
+    # during parsing (counts only, per file).
+    warned = [(f, r) for f, r in results if r and r.get("warnings")]
+    if warned:
+        print("\n⚠  Rows dropped by sanity guards:")
+        for f, r in warned:
+            for w in r["warnings"]:
+                print(f"   {Path(f).name}: {w}")
+
     # Statement reconciliation: parsed spend vs the statement's total due.
     # Informative only — total due also reflects previous balance, payments
     # and credits, so a "warn" means "worth a look", not "parse failed".

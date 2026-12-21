@@ -374,3 +374,178 @@ def test_icici_bank_account_statement_excluded():
     ]:
         assert not fs.is_statement_subject(account_subject, bank=bank), bank
         assert fs.is_statement_subject(card_subject, bank=bank), bank
+
+
+# --- fetch performance: scan must not download bodies --------------------- #
+
+import base64 as _b64
+
+
+class FakeIMAP:
+    """Records every FETCH item string; serves canned scan/part responses."""
+
+    def __init__(self, messages, fail_timeout=False):
+        # messages: {uid: (subject, [(filename, payload_bytes), ...])}
+        self.messages = messages
+        self.fetch_items = []
+        self.fail_timeout = fail_timeout
+
+    def select(self, mailbox, readonly=False):
+        return "OK", [b"1"]
+
+    def uid(self, command, *args):
+        if self.fail_timeout:
+            raise TimeoutError("timed out")
+        if command == "SEARCH":
+            criteria = args[-1]
+            if "hdfcbank" not in criteria or "statement\"" not in criteria:
+                return "OK", [b""]
+            return "OK", [" ".join(self.messages).encode()]
+        if command == "FETCH":
+            uid_set, items = args
+            self.fetch_items.append(items)
+            if "BODYSTRUCTURE" in items:
+                data = []
+                for uid in uid_set.split(","):
+                    subject, atts = self.messages[uid]
+                    parts = ['("text" "plain" ("charset" "utf-8") NIL NIL '
+                             '"7bit" 120 3 NIL NIL NIL NIL)']
+                    for filename, payload in atts:
+                        enc_size = len(_b64.b64encode(payload))
+                        parts.append(
+                            f'("application" "pdf" ("name" "{filename}") NIL '
+                            f'NIL "base64" {enc_size} NIL '
+                            f'("attachment" ("filename" "{filename}")) '
+                            f'NIL NIL)')
+                    structure = ("(" + "".join(parts) +
+                                 ' "mixed" ("boundary" "b") NIL NIL NIL)')
+                    headers = (f"From: HDFC <emailstatements@hdfcbank.net>\r\n"
+                               f"Subject: {subject}\r\n"
+                               f"Date: Sun, 14 Dec 2025 10:00:00 +0530\r\n"
+                               f"\r\n").encode()
+                    meta = (f'1 (UID {uid} BODYSTRUCTURE {structure} '
+                            f'BODY[HEADER.FIELDS (FROM SUBJECT DATE)] '
+                            f'{{{len(headers)}}}').encode()
+                    data.append((meta, headers))
+                    data.append(b")")
+                return "OK", data
+            # Part download: BODY.PEEK[<section>] or BODY.PEEK[TEXT]
+            uid = uid_set
+            section = items.split("[", 1)[1].split("]", 1)[0]
+            _subject, atts = self.messages[uid]
+            if section == "1":  # text/plain part
+                body = (b"Your password is the first four letters of your "
+                        b"name in capital followed by date and month of "
+                        b"birth.")
+                return "OK", [(f"1 (UID {uid} BODY[1] {{{len(body)}}})".encode(),
+                               body), b")"]
+            payload = atts[int(section) - 2][1]
+            encoded = _b64.b64encode(payload)
+            return "OK", [(f"1 (UID {uid} BODY[{section}] "
+                           f"{{{len(encoded)}}})".encode(), encoded), b")"]
+        raise AssertionError(command)
+
+    def logout(self):
+        return "OK", [b"bye"]
+
+
+def _fake_messages(n=30):
+    return {
+        str(1000 + i): (
+            "Your HDFC Bank - Diners Black Credit Card Statement",
+            [("statement.pdf", b"%PDF-fake-" + str(i).encode())],
+        ) for i in range(n)
+    }
+
+
+def test_dry_run_never_downloads_bodies(tmp_path, monkeypatch):
+    monkeypatch.setattr(fs, "LOCKED_DIR", tmp_path / "locked")
+    monkeypatch.setattr(fs, "MANIFEST_PATH", tmp_path / ".fetch_manifest.json")
+    conn = FakeIMAP(_fake_messages(30))
+    lines = []
+    n = fs.fetch_from_gmail(
+        ["hdfc"], fs.date(2025, 12, 1), {"messages": {}, "files": {}},
+        dry_run=True, conn=conn, progress=lines.append)
+    assert n == 30
+    # Every FETCH was a batched header+BODYSTRUCTURE scan: no RFC822, no
+    # part/body downloads at all in dry-run.
+    assert conn.fetch_items, "expected scan fetches"
+    for items in conn.fetch_items:
+        assert "BODYSTRUCTURE" in items
+        assert "HEADER.FIELDS" in items
+        assert "RFC822" not in items
+    # Batched: 30 candidates in batches of 25 -> 2 scan FETCHes, not 30.
+    assert len(conn.fetch_items) == 2
+    # Progress printed during the scan, not just at the end.
+    assert any("scanned 25/30" in line for line in lines)
+    assert any("scanned 30/30" in line for line in lines)
+    assert not (tmp_path / "locked").exists()
+
+
+def test_real_run_downloads_parts_with_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(fs, "LOCKED_DIR", tmp_path / "locked")
+    monkeypatch.setattr(fs, "MANIFEST_PATH", tmp_path / ".fetch_manifest.json")
+    conn = FakeIMAP(_fake_messages(3))
+    manifest = {"messages": {}, "files": {}}
+    lines = []
+    n = fs.fetch_from_gmail(
+        ["hdfc"], fs.date(2025, 12, 1), manifest,
+        dry_run=False, conn=conn, progress=lines.append)
+    assert n == 3
+    saved = sorted((tmp_path / "locked").glob("*.pdf"))
+    assert len(saved) == 3
+    assert saved[0].read_bytes().startswith(b"%PDF-fake-")
+    # Per-file download progress + hint captured from text part only.
+    assert any("downloading 1/3" in line for line in lines)
+    assert any("downloading 3/3" in line for line in lines)
+    hints = [v["hint"] for v in manifest["files"].values()]
+    assert all("first four letters" in h for h in hints)
+    # Manifest saved incrementally (resumable), on disk already.
+    assert fs.load_manifest()["messages"].keys() == manifest["messages"].keys()
+
+
+def test_bodystructure_parsing_nested_and_mitc():
+    structure = (
+        '(("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 100 2 NIL NIL NIL NIL)'
+        '(("text" "html" ("charset" "utf-8") NIL NIL "quoted-printable" 500 10 NIL NIL NIL NIL)'
+        ' "alternative" ("boundary" "a") NIL NIL NIL)'
+        '("application" "pdf" ("name" "20260304.pdf") NIL NIL "base64" 4000000 NIL '
+        '("attachment" ("filename" "20260304.pdf")) NIL NIL)'
+        '("application" "pdf" ("name" "Most Important Terms & Conditions.pdf") NIL NIL '
+        '"base64" 300000 NIL ("attachment" '
+        '("filename" "Most Important Terms & Conditions.pdf")) NIL NIL)'
+        ' "mixed" ("boundary" "b") NIL NIL NIL)')
+    node, _ = fs._parse_sexpr(structure)
+    parts = fs.parts_from_bodystructure(node)
+    by_section = {p["section"]: p for p in parts}
+    assert by_section["1"]["content_type"] == "text/plain"
+    assert by_section["2.1"]["content_type"] == "text/html"
+    assert by_section["3"]["filename"] == "20260304.pdf"
+    assert by_section["3"]["size"] == 4000000
+    assert not fs.is_statement_attachment(by_section["4"]["filename"])
+
+
+def test_imap_timeout_is_clear_and_resumable():
+    conn = FakeIMAP(_fake_messages(1), fail_timeout=True)
+    with pytest.raises(SystemExit) as exc:
+        fs.fetch_from_gmail(
+            ["hdfc"], fs.date(2025, 12, 1), {"messages": {}, "files": {}},
+            dry_run=True, conn=conn, progress=lambda *_: None)
+    msg = str(exc.value)
+    assert "timed out" in msg and "re-run" in msg and "resumes" in msg
+
+
+def test_imap_connect_sets_socket_timeout(monkeypatch):
+    seen = {}
+
+    class FakeSSL:
+        def __init__(self, host, port, timeout=None):
+            seen["timeout"] = timeout
+
+        def login(self, user, password):
+            seen["user"] = user
+
+    monkeypatch.setattr(fs.imaplib, "IMAP4_SSL", FakeSSL)
+    fs.imap_connect({"GMAIL_ADDRESS": "a@gmail.com",
+                     "GMAIL_APP_PASSWORD": "abcdefghijklmnop"})
+    assert seen["timeout"] == fs.IMAP_TIMEOUT_SECONDS == 60

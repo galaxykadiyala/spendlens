@@ -189,7 +189,12 @@ Combined Email Statement, ICICI Bank Statement, …), HDFC Year-End summaries
 (unless `--include-year-end`), payment/alert mail, and non-statement
 attachments (Most Important Terms & Conditions / MITC / key facts) are
 excluded. `--dry-run` prints grouped counts per card plus excluded-category
-counts instead of listing every file.
+counts instead of listing every file. The scan fetches only headers +
+attachment metadata in batches (progress prints as it goes), so `--dry-run`
+never downloads a PDF; a real run downloads one PDF part at a time with
+per-file progress, saves the manifest after each file, and a 60s IMAP
+timeout means a stalled connection fails with a resume hint instead of
+hanging — just re-run the same command.
 
 It searches Gmail (IMAP) for statement emails from HDFC, HSBC, IDFC First,
 RBL, ICICI, IndusInd, Axis, Federal and Standard Chartered, saves attachments to

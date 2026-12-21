@@ -35,14 +35,17 @@ machine.
 """
 
 import argparse
+import base64
 import email
 import getpass
 import hashlib
 import imaplib
 import json
 import os
+import quopri
 import re
 import shutil
+import socket
 import sys
 from datetime import date, datetime
 from email.header import decode_header
@@ -102,6 +105,13 @@ UNLOCKED_DIR = Path(os.environ.get("STATEMENTS_FOLDER", ROOT / "data" / "stateme
 if not UNLOCKED_DIR.is_absolute():
     UNLOCKED_DIR = ROOT / UNLOCKED_DIR
 MANIFEST_PATH = ROOT / "data" / ".fetch_manifest.json"
+
+# IMAP socket timeout: without one a stalled connection hangs forever with
+# no output. 60s is generous for a header batch or one PDF part.
+IMAP_TIMEOUT_SECONDS = 60
+# Candidates scanned per batched FETCH (headers + BODYSTRUCTURE only).
+SCAN_BATCH_SIZE = 25
+PROGRESS_EVERY = 25
 
 # --------------------------------------------------------------------------- #
 # Bank registry: sender patterns (IMAP search), filename markers, env var.
@@ -354,12 +364,28 @@ def imap_connect(env=None):
             "  App password: https://myaccount.google.com/apppasswords "
             "(needs 2-Step Verification on)."
         )
-    conn = imaplib.IMAP4_SSL("imap.gmail.com", 993)
     try:
+        conn = imaplib.IMAP4_SSL("imap.gmail.com", 993,
+                                 timeout=IMAP_TIMEOUT_SECONDS)
         conn.login(user, app_password)
     except imaplib.IMAP4.error as exc:
         sys.exit(imap_login_error_message(user, app_password, exc))
+    except (TimeoutError, socket.timeout, OSError) as exc:
+        sys.exit(imap_timeout_message(exc))
     return conn
+
+
+def imap_timeout_message(exc=None):
+    """Clear timeout text with the resume hint; manifest makes re-run safe."""
+    detail = f" ({exc})" if exc else ""
+    return (
+        f"✗ Gmail IMAP timed out after {IMAP_TIMEOUT_SECONDS}s{detail}.\n"
+        "  Nothing is lost: already-downloaded statements are recorded in "
+        "the manifest, so just re-run the same command and it resumes "
+        "where it left off.\n"
+        "  If it keeps timing out, check your connection and try "
+        "--bank <bank> to fetch one bank at a time."
+    )
 
 
 def imap_login_error_message(user, app_password, exc):
@@ -395,6 +421,10 @@ def imap_login_error_message(user, app_password, exc):
     return "\n".join(lines)
 
 
+def _progress(message):
+    print(message, flush=True)
+
+
 def search_statement_messages(conn, banks, since):
     """Yield (uid, bank) for candidate statement emails, newest last."""
     conn.select("INBOX", readonly=True)
@@ -426,25 +456,233 @@ def search_statement_messages(conn, banks, since):
                         yield uid, bank
 
 
-def fetch_message(conn, uid):
-    status, data = conn.uid("FETCH", uid, "(RFC822)")
-    if status != "OK" or not data or not isinstance(data[0], tuple):
+# --------------------------------------------------------------------------- #
+# Header + BODYSTRUCTURE scan. The old code FETCHed RFC822 (the whole
+# message, PDF attachments included) for every candidate, one round trip
+# each, even in --dry-run: 195 candidates meant downloading every statement
+# just to print a preview, silently, with no timeout. Now the scan fetches
+# only headers + BODYSTRUCTURE (attachment names/sizes/sections) in
+# batches, and attachment bodies are fetched part-by-part only in a real
+# run, only for messages that pass the subject filter.
+# --------------------------------------------------------------------------- #
+_HEADER_FIELDS = "(FROM SUBJECT DATE)"
+SCAN_FETCH_ITEMS = f"(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS {_HEADER_FIELDS}])"
+
+
+def _parse_sexpr(text, pos=0):
+    """Parse one IMAP S-expression at pos; return (node, next_pos).
+
+    NIL -> None, numbers -> int, quoted strings unescaped, lists -> list.
+    """
+    while pos < len(text) and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= len(text):
+        return None, pos
+    ch = text[pos]
+    if ch == "(":
+        items, pos = [], pos + 1
+        while True:
+            while pos < len(text) and text[pos] in " \t\r\n":
+                pos += 1
+            if pos < len(text) and text[pos] == ")":
+                return items, pos + 1
+            item, pos = _parse_sexpr(text, pos)
+            items.append(item)
+    if ch == '"':
+        out, pos = [], pos + 1
+        while pos < len(text) and text[pos] != '"':
+            if text[pos] == "\\" and pos + 1 < len(text):
+                pos += 1
+            out.append(text[pos])
+            pos += 1
+        return "".join(out), pos + 1
+    m = re.match(r"[^\s()]+", text[pos:])
+    token = m.group(0)
+    pos += len(token)
+    if token.upper() == "NIL":
+        return None, pos
+    return (int(token) if token.isdigit() else token), pos
+
+
+def _params_dict(node):
+    """IMAP parameter list ('name' 'x.pdf' 'charset' 'utf-8') -> dict."""
+    out = {}
+    if isinstance(node, list):
+        for i in range(0, len(node) - 1, 2):
+            if isinstance(node[i], str) and isinstance(node[i + 1], str):
+                out[node[i].lower()] = node[i + 1]
+    return out
+
+
+def _leaf_filename(leaf):
+    """Attachment filename from a BODYSTRUCTURE leaf, or ''."""
+    params = _params_dict(leaf[2]) if len(leaf) > 2 else {}
+    if params.get("name"):
+        return params["name"]
+    # Disposition ("attachment" ("filename" "x.pdf")) sits after the size,
+    # at a type-dependent index; scan the tail for it.
+    for item in leaf[7:]:
+        if (isinstance(item, list) and item
+                and isinstance(item[0], str)
+                and item[0].lower() in ("attachment", "inline")):
+            disp = _params_dict(item[1]) if len(item) > 1 else {}
+            if disp.get("filename"):
+                return disp["filename"]
+    return ""
+
+
+def parts_from_bodystructure(node, prefix=""):
+    """Flatten BODYSTRUCTURE into part dicts with IMAP section numbers.
+
+    Each part: section, content_type, filename, encoding, size (encoded
+    octets), charset. Multipart children are 1, 2, ...; nested 2.1, 2.2.
+    A single-part message gets section '' (fetch BODY[TEXT]).
+    """
+    if not isinstance(node, list) or not node:
+        return []
+    if isinstance(node[0], list):  # multipart: leading lists are children
+        parts = []
+        children = [c for c in node if isinstance(c, list)]
+        # The parameter/disposition lists after the subtype also are lists;
+        # children are only the leading run before the subtype string.
+        children = []
+        for item in node:
+            if isinstance(item, list):
+                children.append(item)
+            else:
+                break
+        for i, child in enumerate(children, 1):
+            section = f"{prefix}.{i}" if prefix else str(i)
+            parts.extend(parts_from_bodystructure(child, section))
+        return parts
+    # Leaf: type subtype params id description encoding size ...
+    maintype = str(node[0]).lower() if node else ""
+    subtype = str(node[1]).lower() if len(node) > 1 and node[1] else ""
+    params = _params_dict(node[2]) if len(node) > 2 else {}
+    return [{
+        "section": prefix,
+        "content_type": f"{maintype}/{subtype}",
+        "filename": _decode(_leaf_filename(node)),
+        "encoding": (str(node[5]).lower() if len(node) > 5 and node[5] else ""),
+        "size": node[6] if len(node) > 6 and isinstance(node[6], int) else 0,
+        "charset": params.get("charset", "utf-8"),
+    }]
+
+
+def _structure_from_meta(meta_text):
+    idx = meta_text.upper().find("BODYSTRUCTURE")
+    if idx < 0:
+        return []
+    start = meta_text.find("(", idx)
+    if start < 0:
+        return []
+    node, _ = _parse_sexpr(meta_text, start)
+    return parts_from_bodystructure(node)
+
+
+def parse_scan_fetch(data):
+    """Parse a batched header+BODYSTRUCTURE FETCH response.
+
+    Returns {uid: {"headers": email.message.Message, "parts": [...]}}.
+    Handles both item orders (BODYSTRUCTURE before/after the header
+    literal); imaplib returns each literal as (meta, bytes) plus a
+    trailing bytes item with the rest of that message's meta.
+    """
+    out, current_uid = {}, None
+    for item in data or []:
+        if isinstance(item, tuple) and len(item) >= 2:
+            meta = item[0].decode("utf-8", errors="replace") \
+                if isinstance(item[0], bytes) else str(item[0])
+            m = re.search(r"UID (\d+)", meta)
+            current_uid = m.group(1) if m else current_uid
+            if current_uid is None:
+                continue
+            entry = out.setdefault(current_uid, {"headers": None, "parts": []})
+            entry["headers"] = email.message_from_bytes(item[1])
+            parts = _structure_from_meta(meta)
+            if parts:
+                entry["parts"] = parts
+        elif isinstance(item, bytes):
+            meta = item.decode("utf-8", errors="replace")
+            m = re.search(r"UID (\d+)", meta)
+            uid = m.group(1) if m else current_uid
+            if uid is None:
+                continue
+            entry = out.setdefault(uid, {"headers": None, "parts": []})
+            parts = _structure_from_meta(meta)
+            if parts:
+                entry["parts"] = parts
+    return out
+
+
+def scan_candidates(conn, uids, progress=_progress):
+    """Batched header+BODYSTRUCTURE scan. Never downloads bodies.
+
+    Returns {uid: {"headers": Message, "parts": [...]}} and prints
+    progress every PROGRESS_EVERY messages (and at the end).
+    """
+    scanned = {}
+    total = len(uids)
+    for start in range(0, total, SCAN_BATCH_SIZE):
+        batch = uids[start:start + SCAN_BATCH_SIZE]
+        status, data = conn.uid("FETCH", ",".join(batch), SCAN_FETCH_ITEMS)
+        if status == "OK":
+            scanned.update(parse_scan_fetch(data))
+        done = min(start + len(batch), total)
+        if done % PROGRESS_EVERY == 0 or done == total:
+            progress(f"  scanned {done}/{total} candidate email(s)…")
+    return scanned
+
+
+def fetch_part(conn, uid, section, encoding=""):
+    """Download one MIME part (BODY.PEEK[section]) and decode it."""
+    item = f"(BODY.PEEK[{section}])" if section else "(BODY.PEEK[TEXT])"
+    status, data = conn.uid("FETCH", uid, item)
+    if status != "OK" or not data:
         return None
-    return email.message_from_bytes(data[0][1])
+    raw = None
+    for entry in data:
+        if isinstance(entry, tuple) and len(entry) >= 2:
+            raw = entry[1]
+            break
+    if raw is None:
+        return None
+    enc = (encoding or "").lower()
+    if enc == "base64":
+        return base64.b64decode(re.sub(rb"\s+", b"", raw))
+    if enc == "quoted-printable":
+        return quopri.decodestring(raw)
+    return raw
 
 
-def pdf_attachments(msg):
-    """Yield (filename, bytes) for PDF attachments in a message."""
-    for part in msg.walk():
-        if part.get_content_maintype() == "multipart":
-            continue
-        filename = _decode(part.get_filename() or "")
-        ctype = part.get_content_type()
-        if ctype != "application/pdf" and not filename.lower().endswith(".pdf"):
-            continue
-        payload = part.get_payload(decode=True)
-        if payload:
-            yield safe_filename(filename), payload
+def fetch_password_hint(conn, uid, parts):
+    """Password-format hint from text parts only — never attachments.
+
+    Fetches text/plain (preferred) or text/html parts of a message that
+    already passed the subject filter. Called only in real runs.
+    """
+    texts = []
+    for wanted in ("text/plain", "text/html"):
+        for part in parts:
+            if part["content_type"] != wanted or part["filename"]:
+                continue
+            payload = fetch_part(conn, uid, part["section"], part["encoding"])
+            if not payload:
+                continue
+            text = payload.decode(part.get("charset") or "utf-8",
+                                  errors="replace")
+            if wanted == "text/html":
+                text = re.sub(r"<[^>]+>", " ", text)
+            texts.append(text)
+        if texts:
+            break
+    return hint_from_texts(texts)
+
+
+def hint_from_texts(texts):
+    body = re.sub(r"\s+", " ", " ".join(texts))
+    m = re.search(r"[^.]{0,200}password[^.]{0,300}\.", body, re.IGNORECASE)
+    return m.group(0).strip() if m else ""
 
 
 def _card_label(bank, card):
@@ -476,7 +714,7 @@ def print_fetch_summary(planned, excluded, already, dry_run, per_card_cap=5):
 
 
 def fetch_from_gmail(banks, since, manifest, dry_run=False,
-                     include_year_end=False):
+                     include_year_end=False, conn=None, progress=_progress):
     """Download new statement PDFs to LOCKED_DIR. Returns count downloaded.
 
     Only monthly credit-card statements: bank-account combined statements,
@@ -485,74 +723,128 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
     counted in the summary. Axis "Interactive One Glance Statement" mail is
     kept: it is the monthly Axis Horizon card statement (the Amex Privilege
     statement arrives separately), and the parser handles Axis statements.
+
+    Scan (headers + BODYSTRUCTURE, batched) is separate from download
+    (one BODY.PEEK[section] per PDF): --dry-run therefore never downloads
+    an attachment body, and progress prints throughout both phases.
     """
-    conn = imap_connect()
+    own_conn = conn is None
+    if own_conn:
+        conn = imap_connect()
     planned, excluded, already = [], [], 0
+    timed_out = False
     try:
+        progress(f"Searching Gmail for statement emails since "
+                 f"{since.isoformat()}…")
         candidates = list(search_statement_messages(conn, banks, since))
-        print(f"Gmail: {len(candidates)} candidate statement email(s) "
-              f"since {since.isoformat()}")
+        progress(f"Gmail: {len(candidates)} candidate statement email(s) "
+                 f"since {since.isoformat()}")
+        todo = []
         for uid, bank_hint in candidates:
             if uid in manifest["messages"]:
                 already += 1
+            else:
+                todo.append((uid, bank_hint))
+        if already:
+            progress(f"  {already} already fetched, skipping")
+        scanned = scan_candidates(conn, [uid for uid, _ in todo],
+                                  progress=progress) if todo else {}
+        for uid, bank_hint in todo:
+            entry = scanned.get(uid)
+            if not entry or entry["headers"] is None:
                 continue
-            msg = fetch_message(conn, uid)
-            if msg is None:
-                continue
+            msg = entry["headers"]
             subject = _decode(msg.get("Subject", ""))
             bank = bank_for_sender(msg.get("From", "")) or bank_hint
             keep, reason = classify_subject(subject, include_year_end, bank)
             if not keep:
                 excluded.append(reason)
                 continue
-            hint = extract_password_hint(msg)
             try:
                 msg_date = email.utils.parsedate_to_datetime(msg.get("Date"))
                 stamp = msg_date.strftime("%Y-%m-%d")
             except Exception:
                 stamp = date.today().isoformat()
-            for filename, payload in pdf_attachments(msg):
+            for part in entry["parts"]:
+                filename = safe_filename(part["filename"]) \
+                    if part["filename"] else ""
+                if (part["content_type"] != "application/pdf"
+                        and not filename.lower().endswith(".pdf")):
+                    continue
+                if not filename:
+                    filename = "statement.pdf"
                 if not is_statement_attachment(filename):
                     excluded.append("non-statement attachment (terms/MITC/etc.)")
                     continue
-                digest = sha256_bytes(payload)
-                if digest in manifest["files"]:
-                    already += 1
-                    continue
                 card = detect_card(f"{subject} {filename}", bank)
                 prefix = f"{bank}_{card.lower()}" if card else bank
-                dest_name = f"{prefix}_{stamp}_{filename}"
-                dest = LOCKED_DIR / dest_name
-                if dest.exists() and sha256_bytes(dest.read_bytes()) != digest:
-                    dest_name = f"{prefix}_{stamp}_{digest[:8]}_{filename}"
+                # BODYSTRUCTURE size is encoded octets; base64 inflates ~4/3.
+                approx = part["size"] * (0.75 if part["encoding"] == "base64"
+                                         else 1)
                 planned.append({
-                    "uid": uid, "bank": bank, "card": card, "hint": hint,
-                    "subject": subject, "dest_name": dest_name,
-                    "digest": digest, "payload": payload,
-                    "size_kb": len(payload) / 1024,
+                    "uid": uid, "bank": bank, "card": card,
+                    "subject": subject, "section": part["section"],
+                    "encoding": part["encoding"], "parts": entry["parts"],
+                    "dest_name": f"{prefix}_{stamp}_{filename}",
+                    "prefix": prefix, "stamp": stamp, "filename": filename,
+                    "size_kb": approx / 1024,
                 })
         print_fetch_summary(planned, excluded, already, dry_run)
         if dry_run:
             return len(planned)
-        for item in planned:
+        downloaded, hints = 0, {}
+        for i, item in enumerate(planned, 1):
+            progress(f"  downloading {i}/{len(planned)} {item['dest_name']} "
+                     f"({item['size_kb']:.0f} KB)…")
+            if item["uid"] not in hints:
+                hints[item["uid"]] = fetch_password_hint(
+                    conn, item["uid"], item["parts"])
+            payload = fetch_part(conn, item["uid"], item["section"],
+                                 item["encoding"])
+            if not payload:
+                progress(f"  ✗ {item['dest_name']}: download came back empty, "
+                         "skipping (re-run to retry)")
+                continue
+            digest = sha256_bytes(payload)
+            if digest in manifest["files"]:
+                already += 1
+                continue
+            dest_name = item["dest_name"]
+            dest = LOCKED_DIR / dest_name
+            if dest.exists() and sha256_bytes(dest.read_bytes()) != digest:
+                dest_name = (f"{item['prefix']}_{item['stamp']}_"
+                             f"{digest[:8]}_{item['filename']}")
+                dest = LOCKED_DIR / dest_name
             LOCKED_DIR.mkdir(parents=True, exist_ok=True)
-            (LOCKED_DIR / item["dest_name"]).write_bytes(item["payload"])
-            manifest["files"][item["digest"]] = {
-                "file": item["dest_name"], "bank": item["bank"],
-                "card": item["card"], "hint": item["hint"],
+            dest.write_bytes(payload)
+            manifest["files"][digest] = {
+                "file": dest_name, "bank": item["bank"],
+                "card": item["card"], "hint": hints[item["uid"]],
                 "subject": item["subject"],
                 "fetched": datetime.now().isoformat(),
             }
             entry = manifest["messages"].setdefault(
                 item["uid"], {"bank": item["bank"],
                               "subject": item["subject"], "files": []})
-            entry["files"].append(item["dest_name"])
-        return len(planned)
+            if dest_name not in entry["files"]:
+                entry["files"].append(dest_name)
+            # Save after every file: a timeout/crash mid-run resumes
+            # instead of re-downloading everything.
+            save_manifest(manifest)
+            downloaded += 1
+        return downloaded
+    except (TimeoutError, socket.timeout) as exc:
+        timed_out = True
+        sys.exit(imap_timeout_message(exc))
+    except imaplib.IMAP4.abort as exc:
+        timed_out = True
+        sys.exit(imap_timeout_message(exc))
     finally:
-        try:
-            conn.logout()
-        except Exception:
-            pass
+        if own_conn and not timed_out:
+            try:
+                conn.logout()
+            except Exception:
+                pass
 
 
 # --------------------------------------------------------------------------- #

@@ -7,6 +7,17 @@ Only explicit or matched refunds net at all: payment-channel credits
 are payments, and other unmatched credits are excluded from net spend
 pending review (see ``backend.txn_types.annotate_credit_types``).
 
+Stored categories are also corrected at read time (stored rows are
+never rewritten here):
+
+- a user category rule always wins over everything below;
+- typed interest rows read as "EMI Interest" (EMI descriptors) or
+  "Interest", and merchant-EMI principal rows read as "EMI";
+- a row stored as Groceries/Miscellaneous whose descriptor strongly
+  matches Medical/Health Insurance reads as that category;
+- a Miscellaneous row the built-in rules now recognise (and the user
+  has not confirmed as Miscellaneous) reads as the rule category.
+
 This lives outside ``backend.main`` so non-HTTP code (the month-end
 report CLI, budget progress) applies exactly the same netting as the
 dashboard aggregates.
@@ -28,6 +39,41 @@ def annotate_transactions(transactions):
     )
 
 
+def _read_time_category(txn, overrides):
+    """Effective category for one row before refund/rent netting."""
+    stored = txn.get("category") or "Miscellaneous"
+    description = txn.get("description") or ""
+
+    # User rules win over every read-time correction.
+    override = categorizer.match_override(description, overrides)
+    if override:
+        return override
+
+    txn_type = normalize_type(txn)
+    if txn_type == "interest" or (
+            txn_type == "debit"
+            and categorizer.is_emi_interest(description)):
+        return ("EMI Interest" if categorizer.is_emi_interest(description)
+                else "Interest")
+    if txn_type == "debit" and categorizer.is_emi_principal(description):
+        return "EMI"
+
+    if stored in ("Groceries", "Miscellaneous"):
+        strong = categorizer.strong_category(description)
+        if strong:
+            return strong
+    if stored == "Miscellaneous":
+        # Generic-rule rescue for uncategorized rows. A user-confirmed
+        # Miscellaneous (confidence 1.0) is left alone.
+        try:
+            confidence = float(txn.get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if confidence < 1.0:
+            return categorizer.rule_category(description) or stored
+    return stored
+
+
 def effective_categories(transactions):
     """Map transaction id -> category used for netting.
 
@@ -37,10 +83,11 @@ def effective_categories(transactions):
     """
     if any(not t.get("effective_txn_type") for t in transactions):
         transactions = annotate_transactions(transactions)
+    overrides = categorizer.user_overrides()
     category_by_id = {}
     debit_by_id = {}
     for t in transactions:
-        category_by_id[t.get("id")] = t.get("category") or "Miscellaneous"
+        category_by_id[t.get("id")] = _read_time_category(t, overrides)
         if normalize_type(t) == "debit":
             debit_by_id[t.get("id")] = t
 
@@ -49,7 +96,7 @@ def effective_categories(transactions):
     # debit (within 2%), treat it as Rent in every aggregate.
     rent_amounts = [abs(t.get("amount") or 0) for t in transactions
                     if normalize_type(t) == "debit"
-                    and (t.get("category") or "") == "Rent"]
+                    and category_by_id.get(t.get("id")) == "Rent"]
     for t in transactions:
         desc = (t.get("description") or "").lower()
         if (normalize_type(t) == "debit"
@@ -68,6 +115,7 @@ def effective_categories(transactions):
         matched.add(t.get("id"))
         debit = debit_by_id.get(t.get("matched_debit_id"))
         if debit is not None:
-            category_by_id[t.get("id")] = (
-                debit.get("category") or "Miscellaneous")
+            # Net in the purchase's effective (read-time) category.
+            category_by_id[t.get("id")] = category_by_id.get(
+                debit.get("id")) or "Miscellaneous"
     return category_by_id, matched

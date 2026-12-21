@@ -38,6 +38,130 @@ CATEGORY_RULES = {
     'Donations': ['bharat vikas parishad', 'impact guru'],
 }
 
+
+# Generic descriptor patterns (merged into the rules above) so ordinary
+# merchants land in a real category instead of Miscellaneous, plus the
+# EMI / interest categories statement rows carry. Specific merchant
+# keywords above still win where they are more precise; the priority
+# order in categorize() decides cross-category collisions.
+_EXTRA_RULES = {
+    'Fuel': ['petroleum', 'diesel', 'gas station', 'ev charging',
+             'charging station', 'cng station', 'fuel'],
+    'Groceries': ['grocery', 'groceries', 'provisions', 'vegetable',
+                  'fruit market', 'dairy', 'milk booth', 'meat shop',
+                  'fish market'],
+    'Food Delivery': ['food delivery', 'meal delivery', 'tiffin service',
+                      'cloud kitchen'],
+    'Food & Dining': ['eatery', 'kitchen', 'diner', 'bistro', 'grill',
+                      'tandoor', 'chaat', 'juice centre', 'juice center',
+                      'ice cream', 'confectionery', 'sweet shop', 'coffee',
+                      'snacks', 'fast food', 'food court', 'canteen',
+                      'food plaza', 'food'],
+    'Medical': ['pharma', 'medical store', 'medical shop', 'drug store',
+                'medicine', 'medicines', 'health checkup',
+                'health check-up', 'vaccination', 'lab test', 'blood bank',
+                'nursing', 'dental clinic', 'eye hospital',
+                'super speciality', 'superspeciality', 'homeopathy',
+                'physiotherapist', 'hospital', 'pharmacy'],
+    'Education': ['college', 'university', 'institute', 'academy',
+                  'coaching', 'exam fee', 'library', 'udemy', 'coursera',
+                  'byjus', 'unacademy', 'vedantu', 'online course',
+                  'training centre', 'training center', 'school fee',
+                  'school fees', 'college fee'],
+    'Shopping': ['departmental store', 'super store', 'retail store',
+                 'shopping mall', 'boutique', 'garments', 'apparel',
+                 'clothing', 'footwear', 'electronics', 'mobile store',
+                 'furniture', 'appliances', 'book store', 'bookstore',
+                 'stationery', 'gift shop', 'general store',
+                 'provision store', 'hardware store', 'sports store',
+                 'toy store', 'online store', 'e-commerce', 'ecommerce',
+                 'marketplace', 'store', 'mall'],
+    'Jewellery': ['jewellery', 'jewelry', 'gold shop', 'diamond'],
+    'Health & Wellness': ['gym', 'fitness', 'yoga', 'meditation',
+                          'health club', 'weight loss', 'nutritionist',
+                          'dietitian', 'ayurveda', 'spa', 'massage'],
+    'Transport': ['taxi', 'auto rickshaw', 'rickshaw', 'bus pass',
+                  'metro card', 'toll plaza', 'cab booking', 'bike taxi',
+                  'shuttle'],
+    'Travel': ['airline', 'airlines', 'flight', 'airport', 'railway',
+               'train ticket', 'bus ticket', 'travel', 'tourism',
+               'tour package', 'holiday', 'guest house', 'homestay',
+               'hostel', 'motel', 'hotel booking', 'visa application',
+               'passport seva', 'travel agency', 'holidays'],
+    'Bills & Utilities': ['electricity bill', 'mobile recharge',
+                          'prepaid recharge', 'postpaid', 'telephone',
+                          'landline', 'internet bill', 'wifi bill',
+                          'water bill', 'gas bill', 'utility', 'utilities',
+                          'bill payment', 'bill pay', 'recharge', 'dth',
+                          'mobile bill', 'phone bill', 'electric bill',
+                          'power bill', 'sewage', 'municipal tax',
+                          'house tax', 'water tax'],
+    'Subscriptions': ['ott', 'streaming', 'video subscription',
+                      'music subscription', 'premium subscription',
+                      'membership subscription', 'prime membership',
+                      'app subscription', 'software subscription', 'saas'],
+    'Personal Care': ['barber', 'beauty parlour', 'beauty parlor',
+                      'cosmetics', 'skincare', 'perfume', 'beauty salon',
+                      'nail salon', 'makeup'],
+    'Household Help': ['plumber', 'electrician', 'carpenter',
+                       'cleaning service', 'pest control', 'domestic help',
+                       'laundry', 'dry clean', 'dry cleaning',
+                       'housekeeping', 'home cleaning', 'maid service',
+                       'cook service'],
+    'Entertainment': ['cinema', 'theatre', 'theater', 'concert', 'gaming',
+                      'arcade', 'amusement park', 'museum', 'bowling',
+                      'movie ticket', 'event ticket', 'live show',
+                      'comedy show'],
+    'Kids': ['baby', 'kids', 'children', 'toy shop', 'kids store',
+             'baby store'],
+    'Health Insurance': ['health policy', 'medical insurance',
+                         'health cover', 'health plan'],
+    'Insurance': ['insurance premium', 'policy premium', 'life insurance',
+                  'motor insurance', 'car insurance', 'vehicle insurance',
+                  'general insurance', 'term plan', 'insurance policy',
+                  'policy payment'],
+    'Investments': ['mutual', 'broker', 'demat', 'stock market',
+                    'share market', 'crypto', 'fixed deposit',
+                    'recurring deposit', 'gold bond', 'investment',
+                    'wealth management', 'portfolio management'],
+    'Rent': ['rent'],
+    'Fees & Charges': ['late fee', 'overlimit fee', 'cash advance fee',
+                       'convenience fee', 'annual charges',
+                       'membership fee', 'joining charges',
+                       'processing charges', 'gst', 'service charges'],
+    'Donations': ['donation', 'charity', 'ngo', 'temple trust',
+                  'charitable', 'relief fund', 'donate'],
+    'EMI': ['mer emi', 'smart emi', 'emi principal', 'principal emi',
+            'emi instalment', 'emi installment', 'instalment debit',
+            'installment debit', 'emi debit', 'emi payment', 'loan emi',
+            'emi tenure', 'monthly instalment', 'monthly installment'],
+    'EMI Interest': ['emi interest', 'interest emi', 'emi int', 'int emi',
+                     'interest on emi', 'emi finance charge'],
+    'Interest': ['interest charge', 'interest charges', 'finance charge',
+                 'finance charges', 'revolving interest',
+                 'late payment interest', 'interest on revolving',
+                 'interest debit', 'interest amount'],
+}
+for _category, _keywords in _EXTRA_RULES.items():
+    _existing = CATEGORY_RULES.setdefault(_category, [])
+    _existing.extend(kw for kw in _keywords if kw not in _existing)
+del _category, _keywords, _existing
+
+# Categories checked before the general rule order: a specific descriptor
+# (insurance premium, hospital, house rent, EMI instalment) beats a
+# generic channel/merchant keyword that also appears in the same row
+# (bill-pay channel, grocery-ish suffix, marketplace name).
+PRIORITY_CATEGORIES = (
+    'Health Insurance', 'Medical', 'Rent', 'Insurance', 'Fees & Charges',
+    'EMI Interest', 'EMI', 'Interest',
+)
+
+# Short/generic keywords matched on word boundaries only, so 'lic' does
+# not claim LICIOUS, 'rent' does not claim PARENT/CURRENT, 'ola' does
+# not claim CHOCOLATE and 'store'/'food'/'mall' stay whole words.
+_BOUNDARY_KEYWORDS = {'rent', 'food', 'store', 'mall', 'fuel', 'kids',
+                      'baby', 'tour', 'gym', 'spa'}
+
 # --------------------------------------------------------------------------- #
 # Merchant normalization
 # --------------------------------------------------------------------------- #
@@ -49,6 +173,8 @@ _GATEWAY_PREFIXES = (
     "mastercard", "rupay", "amex", "paytm", "phonepe", "gpay", "googlepay",
     "bharatpe", "pinelabs", "pine labs", "worldline", "atom", "billdesk",
     "juspay", "cashfree", "easebuzz", "instamojo", "dcc", "fcy", "moto",
+    "billdesk", "bill desk", "cred", "stripe", "paypal", "worldpay",
+    "adyen", "ebill",
     "ecom", "www",
 )
 _PREFIX_RE = re.compile(
@@ -246,6 +372,135 @@ def normalize_merchant(description):
 DEFAULT_CATEGORY = "Miscellaneous"
 
 
+def _haystacks(description):
+    """Raw + normalized-merchant text a keyword may match against.
+
+    Matching the normalized name too means gateway prefixes, city
+    suffixes and reference numbers don't hide the merchant
+    (e.g. "RSP*SWIGGY BENGALURU IN", "HP-PAY" -> "HP Pay").
+    """
+    text = str(description or "").lower()
+    normalized = normalize_merchant(description).lower()
+    if normalized and normalized != text:
+        return (text, normalized)
+    return (text,)
+
+
+def _keyword_matches(keyword, haystack):
+    if len(keyword) <= 3 or keyword in _BOUNDARY_KEYWORDS:
+        return re.search(
+            r"(?<![a-z0-9])" + re.escape(keyword) + r"(?![a-z0-9])",
+            haystack) is not None
+    return keyword in haystack
+
+
+def _category_matches(category, haystacks):
+    return any(_keyword_matches(kw, h)
+               for kw in CATEGORY_RULES.get(category, ())
+               for h in haystacks)
+
+
+def user_overrides():
+    """Stored (pattern, category) user rules; [] when the DB is absent."""
+    try:
+        return db.get_overrides()
+    except Exception:
+        # DB may not be initialised yet during early parsing.
+        return []
+
+
+def match_override(description, overrides):
+    """Category a user rule assigns this description, or None."""
+    if not description or not overrides:
+        return None
+    haystacks = _haystacks(description)
+    for pattern, category in overrides:
+        if not pattern:
+            continue
+        pattern_norm = normalize_merchant(pattern).lower()
+        if any(pattern in h or (pattern_norm and pattern_norm in h)
+               for h in haystacks):
+            return category
+    return None
+
+
+def strong_category(description):
+    """Health Insurance / Medical when the descriptor strongly says so.
+
+    Used at read time to rescue rows stored as Groceries/Miscellaneous
+    (e.g. a hospital descriptor a grocery keyword claimed at parse
+    time) without rewriting stored data.
+    """
+    if not description:
+        return None
+    haystacks = _haystacks(description)
+    for category in ("Health Insurance", "Medical"):
+        if _category_matches(category, haystacks):
+            return category
+    return None
+
+
+_EMI_PRINCIPAL_RE = re.compile(
+    r"\b(?:mer|smart)\s+emi\b"
+    r"|\bemi\s+(?:principal|instalment|installment|debit|payment)\b"
+    r"|\bprincipal\s+emi\b"
+    r"|\b(?:instalment|installment)\s+debit\b",
+    re.IGNORECASE)
+_EMI_INTEREST_RE = re.compile(
+    r"\bemi\s+(?:interest|int)\b|\bint\s+emi\b"
+    r"|\binterest\s+(?:on\s+)?emi\b",
+    re.IGNORECASE)
+
+
+def is_emi_principal(description):
+    """True for a merchant-EMI instalment (principal) descriptor."""
+    return bool(description) and _EMI_PRINCIPAL_RE.search(
+        str(description)) is not None
+
+
+def is_emi_interest(description):
+    """True for the interest component of an EMI descriptor."""
+    return bool(description) and _EMI_INTEREST_RE.search(
+        str(description)) is not None
+
+
+def rule_category(description):
+    """Category from the built-in rules alone, or None for no match.
+
+    Priority categories (health insurance, medical, rent, insurance,
+    fees, EMI/interest) are checked before the general rule order so a
+    specific descriptor beats a generic keyword in the same row.
+    """
+    if not description:
+        return None
+    haystacks = _haystacks(description)
+
+    # A rent-platform surcharge/fee row is a fee, not rent — check before
+    # the platform keywords in the Rent rules claim it.
+    if any("surcharge" in h for h in haystacks):
+        return "Fees & Charges"
+
+    for category in PRIORITY_CATEGORIES:
+        if _category_matches(category, haystacks):
+            return category
+
+    for category in CATEGORY_RULES:
+        if category in PRIORITY_CATEGORIES:
+            continue
+        if _category_matches(category, haystacks):
+            return category
+
+    # BillDesk/CRED are payment channels, not merchants: rows naming an
+    # underlying biller matched that biller's rule above (the gateway
+    # prefix is stripped during normalization); a bare channel debit is
+    # a bill payment with no biller named.
+    normalized = normalize_merchant(description).lower()
+    if normalized in ("billdesk", "bill desk", "cred", "credpay") or \
+            any("billdesk" in h or "bill desk" in h for h in haystacks):
+        return "Bills & Utilities"
+    return None
+
+
 def categorize(description):
     """Return a {"category", "confidence"} dict for a description.
 
@@ -253,54 +508,17 @@ def categorize(description):
     - Keyword rule match   → confidence 1.0.
     - No match             → Miscellaneous, confidence 0.0.
 
-    User overrides (DB) win first; then the static keyword rules in declared
-    order; otherwise Miscellaneous.
+    User overrides (DB) win first; then the priority categories, then
+    the remaining keyword rules; otherwise Miscellaneous.
     """
     if not description:
         return {"category": DEFAULT_CATEGORY, "confidence": 0.0}
-    text = description.lower()
-    # Also match against the normalized merchant name so gateway prefixes,
-    # city suffixes and reference numbers don't hide the merchant
-    # (e.g. "RSP*SWIGGY BENGALURU IN" matches the "swiggy" rule either way,
-    # and "HP-PAY" normalizes to "HP Pay" matching "hp pay").
-    normalized = normalize_merchant(description).lower()
-    haystacks = (text, normalized) if normalized and normalized != text else (text,)
-
-    # User overrides take precedence.
-    try:
-        for pattern, category in db.get_overrides():
-            if not pattern:
-                continue
-            pattern_norm = normalize_merchant(pattern).lower()
-            if any(pattern in h or (pattern_norm and pattern_norm in h)
-                   for h in haystacks):
-                return {"category": category, "confidence": 1.0}
-    except Exception:
-        # DB may not be initialised yet during early parsing — fall through to rules.
-        pass
-
-    # A rent-platform surcharge/fee row is a fee, not rent — check before
-    # the platform keywords in the Rent rules claim it.
-    if any("surcharge" in h for h in haystacks):
-        return {"category": "Fees & Charges", "confidence": 1.0}
-
-    # Strong healthcare/rent descriptors win over broad grocery/bill
-    # keywords that can appear inside their names or payment channel.
-    for category in ("Health Insurance", "Medical", "Rent"):
-        if any(kw in h for kw in CATEGORY_RULES[category] for h in haystacks):
-            return {"category": category, "confidence": 1.0}
-
-    for category, keywords in CATEGORY_RULES.items():
-        for kw in keywords:
-            if any(kw in h for h in haystacks):
-                return {"category": category, "confidence": 1.0}
-
-    # BillDesk is a payment gateway, not a merchant: rows naming an
-    # underlying biller matched that biller's rule above (the gateway
-    # prefix is stripped during normalization); a bare BillDesk debit
-    # is a bill payment with no biller named.
-    if any("billdesk" in h or "bill desk" in h for h in haystacks):
-        return {"category": "Bills & Utilities", "confidence": 1.0}
+    override = match_override(description, user_overrides())
+    if override:
+        return {"category": override, "confidence": 1.0}
+    category = rule_category(description)
+    if category:
+        return {"category": category, "confidence": 1.0}
     return {"category": DEFAULT_CATEGORY, "confidence": 0.0}
 
 

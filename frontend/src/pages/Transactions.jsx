@@ -346,10 +346,10 @@ Match refunds
                           </p>
                         </div>
                         <div className="hidden shrink-0 sm:block">
-                          <CategoryBadge category={t.category} color={colorFor(t.category)} />
+                          <CategoryBadge category={t.effective_category || t.category} color={colorFor(t.effective_category || t.category)} />
                         </div>
                         <select
-                          value={CATEGORIES.includes(t.category) ? t.category : 'Miscellaneous'}
+                          value={CATEGORIES.includes(t.effective_category || t.category) ? (t.effective_category || t.category) : 'Miscellaneous'}
                           onChange={(e) => onRecategorize(t.id, e.target.value)}
                           aria-label={`Category for ${t.description}`}
                           className="hidden w-36 shrink-0 rounded-[10px] border border-border bg-input px-2 py-1.5 text-[12.5px] font-medium text-text md:block"

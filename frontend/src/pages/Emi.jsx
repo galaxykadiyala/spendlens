@@ -57,7 +57,7 @@ function PlanCard({ plan }) {
   return (
     <Card
       title={`${plan.merchant} · ${plan.card}`}
-      subtitle={`${statusLabel(plan)} · ${plural(plan.instalments_seen, 'instalment')} seen${
+      subtitle={`${statusLabel(plan)}${plan.source === 'statement section' ? ' · statement EMI section' : ''} · ${plural(plan.instalments_seen, 'instalment')} seen${
         plan.tenure_months ? ` of ${plan.tenure_months}` : ''
       } · since ${formatMonth(plan.first_seen.slice(0, 7))}`}
       action={
@@ -279,13 +279,15 @@ export default function Emi() {
       <PossiblePlans plans={possible} onReview={review} />
 
       <p className="mt-6 font-data text-[11px] leading-relaxed text-faint">
-        Plans need an explicit signal (instalment counter, tenure,
-        principal/interest split or loan reference); a bare EMI badge beside
-        a large purchase is only listed under Possible EMIs. Plans are
-        derived from transaction descriptions (EMI / instalment
-        markers, principal–interest splits where present) grouped by card and
-        merchant. Remaining figures are estimates; possible double counts are
-        flagged for review and never excluded automatically.
+        Rows printed under a statement EMI/loan section are confirmed
+        instalments; main-table rows need an explicit signal (instalment
+        counter, tenure, principal/interest split or loan reference), and a
+        bare EMI badge beside a large purchase there is ignored. Older
+        statements without section information fall back to description
+        signals, badge-only rows appearing under Possible EMIs. Re-parse
+        with --clear after upgrading so sections are tagged. Remaining
+        figures are estimates; possible double counts are flagged for
+        review and never excluded automatically.
       </p>
     </>
   )

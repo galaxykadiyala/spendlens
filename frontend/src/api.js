@@ -78,6 +78,10 @@ export const CATEGORY_COLORS = {
   Entertainment: '#17a8c4',
   Kids: '#4cb944',
   Insurance: '#6f7fe8',
+  'Health Insurance': '#2f9fd8',
+  EMI: '#b98a2f',
+  'EMI Interest': '#e05d5d',
+  Interest: '#e05d5d',
   Investments: '#14b8a6',
   Travel: '#1d9bd1',
   Rent: '#c95fd6',
@@ -94,7 +98,8 @@ export const CATEGORIES = [
   'Fuel', 'Groceries', 'Food Delivery', 'Food & Dining', 'Medical', 'Education',
   'Shopping', 'Jewellery', 'Health & Wellness', 'Transport', 'Travel', 'Bills & Utilities',
   'Subscriptions', 'Personal Care', 'Household Help', 'Entertainment', 'Kids',
-  'Health Insurance', 'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'Refunds', 'Cashback',
+  'Health Insurance', 'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'EMI',
+  'EMI Interest', 'Interest', 'Refunds', 'Cashback',
   'Payments', 'Miscellaneous',
 ]
 

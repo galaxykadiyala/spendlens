@@ -184,6 +184,13 @@ export default function Overview() {
       breakdown.netCost += Number(r.net_cost ?? net) || 0
     }
     for (const k of Object.keys(breakdown)) breakdown[k] = roundINR(breakdown[k])
+    // Full range: gross/net-cost pills use the same per-card rounded
+    // headline totals as the Cards page, not a re-rounded month sum.
+    if (fromMonth === months[0] && toMonth === months[months.length - 1]) {
+      if (summary?.gross_spend != null) breakdown.gross = roundINR(summary.gross_spend)
+      if (summary?.net_cost != null) breakdown.netCost = roundINR(summary.net_cost)
+      if (summary?.total_spend != null) breakdown.net = roundINR(summary.total_spend)
+    }
     const observed = Object.keys(monthTotals).sort()
     const monthList = []
     if (observed.length) {
@@ -199,7 +206,14 @@ export default function Overview() {
       const delta = prev ? ((total - prev) / prev) * 100 : null
       return { month: m, total, delta }
     })
-    const total = sumRounded(rows.map((r) => r.total))
+    // Full-range headline comes from the backend summary: the sum of
+    // per-card totals rounded to rupees, exactly what the Cards page
+    // adds up. A partial range sums its rounded month rows instead.
+    const fullRange = fromMonth === months[0] && toMonth === months[months.length - 1]
+    const headline = spendMode === 'gross' ? summary?.gross_spend : summary?.total_spend
+    const total = fullRange && headline != null
+      ? roundINR(headline)
+      : sumRounded(rows.map((r) => r.total))
     const n = monthList.length
     const now = new Date()
     const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
@@ -245,7 +259,7 @@ export default function Overview() {
       .sort((a, b) => b.value - a.value)
       .slice(0, 6)
     return { income, total, n, monthlyAvg, monthlyMedian, avgMonthCount: avgRows.length, partialMonth: isPartialMonth ? currentMonth : null, savingsRate, top6, rows, breakdown, movers, latestDelta, lastMonth }
-  }, [monthly, fromMonth, toMonth, summary, spendMode])
+  }, [monthly, months, fromMonth, toMonth, summary, spendMode])
 
   if (loading) return (<><PageHeader title="Overview" /><Loading /></>)
   if (error) return (<><PageHeader title="Overview" /><ErrorState message={error} onRetry={load} /></>)

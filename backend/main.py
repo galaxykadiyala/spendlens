@@ -151,6 +151,52 @@ def _round(x, n=2):
         return 0.0
 
 
+def _round_inr(x):
+    """Round to the nearest rupee, halves up — matching the frontend's
+    Math.round so a headline reconciles with the rows beneath it."""
+    import math
+    try:
+        return float(math.floor(float(x) + 0.5))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _headline_totals(transactions):
+    """Headline totals as the sum of per-card totals rounded to rupees.
+
+    The Cards page shows each card rounded to the nearest rupee and
+    sums those; the Overview headline must be that same sum, not the
+    paise-exact total rounded once (the two can differ by a rupee).
+    """
+    grouped = _group_totals(
+        transactions, lambda t: t.get("card") or "Unknown")
+    return {
+        field: sum(_round_inr(ct[field]) for ct in grouped.values())
+        for field in ("net_spend", "gross_spend", "net_cost")
+    }
+
+
+def _known_card_names(transactions):
+    """Every card the app knows about, for counts and listings.
+
+    Union of transaction cards, statement cards (a statement may exist
+    with no parsed transactions) and non-archived cards-table rows,
+    minus archived cards. Overview's card_count and the Cards page
+    both derive from this set so they always agree.
+    """
+    names = {t["card"].strip() for t in transactions
+             if t.get("card") and t["card"].strip()}
+    names |= {st["card"].strip() for st in db.get_statements()
+              if st.get("card") and st["card"].strip()}
+    archived = set()
+    for card in db.list_cards(include_archived=True):
+        if card.get("archived"):
+            archived.add(card["name"])
+        else:
+            names.add(card["name"])
+    return sorted(names - archived)
+
+
 def _category_month_totals(transactions):
     """Return {effective category: {month: net spend}} (refunds netted)."""
     category_by_id, _ = _effective_categories(transactions)
@@ -264,7 +310,8 @@ def get_summary():
     num_months = len(months)
     avg_months = len(month_stats["complete_months"]) or 1
     monthly_avg = month_stats["net"]["average"]
-    cards = {t["card"] for t in txns if t.get("card")}
+    cards = _known_card_names(txns)
+    headline = _headline_totals(txns)
     category_by_id, matched_refunds = _effective_categories(txns)
 
     # Savings rate over the observed period: income vs net cost of cards.
@@ -273,10 +320,12 @@ def get_summary():
 
     dates = sorted(t["date"] for t in txns if t.get("date"))
     return {
-        # Headline is NET spend: debits - refunds - cashback - reversals.
-        "total_spend": _round(total),
-        "net_spend": _round(total),
-        "gross_spend": _round(totals["gross_spend"]),
+        # Headline is NET spend: debits - refunds - cashback - reversals,
+        # summed from per-card totals rounded to rupees (see
+        # _headline_totals) so Overview and Cards reconcile exactly.
+        "total_spend": headline["net_spend"],
+        "net_spend": headline["net_spend"],
+        "gross_spend": headline["gross_spend"],
         "refunds_total": _round(totals["refunds"]),
         "cashback_total": _round(totals["cashback"]),
         "reversals_total": _round(totals["reversals"]),
@@ -299,7 +348,7 @@ def get_summary():
                 key=lambda t: abs(t.get("amount") or 0), reverse=True)[:20]
         ],
         "credit_audit_by_month": _credit_audit_by_month(txns),
-        "net_cost": _round(totals["net_cost"]),
+        "net_cost": headline["net_cost"],
         "breakdown": _rounded_totals(totals),
         "refunds_by_month": _refunds_by(txns, lambda t: _month_of(t.get("date"))),
         "refunds_by_card": _refunds_by(txns, lambda t: t.get("card") or "Unknown"),
@@ -319,7 +368,7 @@ def get_summary():
         "savings_rate": _round(savings_rate, 1),
         "monthly_income": _round(income),
         "card_count": len(cards),
-        "cards": sorted(cards),
+        "cards": cards,
         "transaction_count": len(txns),
         "num_months": num_months,
         "date_range": {
@@ -350,16 +399,34 @@ def get_transactions(
     offset = (page - 1) * per_page
     # When the client doesn't specify `excluded`, this list route shows all rows
     # (the page renders excluded ones greyed out); an explicit excluded=0/1 filters.
-    rows, total = db.query_transactions(
-        card=card, category=category, month=month, q=q,
-        min_amount=min_amount, max_amount=max_amount,
-        limit=per_page, offset=offset, order_by=sort, order_dir=dir,
-        excluded=excluded, include_excluded=(excluded is None),
-        txn_type=txn_type,
-    )
-    annotated = {t.get("id"): t for t in db.all_transactions(
-        include_excluded=True)}
+    # Category filtering uses the effective (read-time) category, so a
+    # hospital row stored as Groceries is found under Medical.
+    annotated_rows = db.all_transactions(include_excluded=True)
+    annotated = {t.get("id"): t for t in annotated_rows}
+    category_by_id, _ = _effective_categories(annotated_rows)
+    if category:
+        rows, _ = db.query_transactions(
+            card=card, month=month, q=q,
+            min_amount=min_amount, max_amount=max_amount,
+            order_by=sort, order_dir=dir,
+            excluded=excluded, include_excluded=(excluded is None),
+            txn_type=txn_type,
+        )
+        rows = [r for r in rows
+                if category_by_id.get(r.get("id")) == category]
+        total = len(rows)
+        rows = rows[offset:offset + per_page]
+    else:
+        rows, total = db.query_transactions(
+            card=card, month=month, q=q,
+            min_amount=min_amount, max_amount=max_amount,
+            limit=per_page, offset=offset, order_by=sort, order_dir=dir,
+            excluded=excluded, include_excluded=(excluded is None),
+            txn_type=txn_type,
+        )
     for row in rows:
+        row["effective_category"] = category_by_id.get(
+            row.get("id")) or row.get("category") or "Miscellaneous"
         full = annotated.get(row.get("id"), row)
         row["effective_txn_type"] = full.get("effective_txn_type")
         row["refund_matched"] = bool(full.get("refund_matched"))
@@ -626,6 +693,8 @@ def get_cards():
             last4_by_card[t.get("card") or "Unknown"] = digits[-4:]
     result = []
     seen = set()
+    archived = {c["name"] for c in db.list_cards(include_archived=True)
+                if c.get("archived")}
     for c in db.list_cards():
         name = c["name"]
         seen.add(name)
@@ -661,9 +730,11 @@ def get_cards():
             entry["total"] = _round(c["total_spend"])
             entry["pct"] = 0
         result.append(entry)
-    # Transaction cards with no entity row (should be seeded, but be safe).
+    # Transaction cards with no entity row (should be seeded, but be
+    # safe). Archived cards stay hidden even though their transactions
+    # remain, matching the summary card count.
     for card, ct in grouped.items():
-        if card not in seen:
+        if card not in seen and card not in archived:
             result.append({
                 "card": card, "name": card,
                 "last4": last4_by_card.get(card),
@@ -679,6 +750,15 @@ def get_cards():
                 "pct": (_round(ct["net_spend"] / total_net * 100, 1)
                         if total_net > 0 else 0),
                 "categories": [],
+            })
+    for name in _known_card_names(txns):
+        if name not in seen and name not in grouped:
+            result.append({
+                "card": name, "name": name, "last4": None,
+                "total": 0.0, "net_spend": 0.0, "gross_spend": 0.0,
+                "refunds": 0.0, "cashback": 0.0, "fees": 0.0,
+                "interest": 0.0, "net_cost": 0.0, "count": 0,
+                "pct": 0, "categories": [],
             })
     result.sort(key=lambda e: e.get("net_spend", e.get("total", 0)),
                 reverse=True)
@@ -1078,6 +1158,15 @@ def get_review_queue():
     Ordered by amount DESC so the highest-value items are reviewed first.
     """
     rows = db.get_review_queue()
+    category_by_id, _ = _effective_categories(db.all_transactions())
+    # Rows read-time recategorization resolves need no review; a
+    # low-confidence stored category still queues when nothing
+    # stronger replaces it.
+    rows = [r for r in rows
+            if category_by_id.get(r["id"], r["category"])
+            in ("Miscellaneous", "Refunds")
+            or ((r.get("confidence") or 0) < 0.7
+                and category_by_id.get(r["id"]) == r["category"])]
     return {
         "total": len(rows),
         "transactions": [
@@ -1088,6 +1177,8 @@ def get_review_queue():
                 "amount": _round(r["amount"]),
                 "card": r["card"],
                 "category": r["category"],
+                "effective_category": category_by_id.get(
+                    r["id"], r["category"]),
                 "suggested_category": r.get("suggested_category") or "",
                 "confidence": _round(r.get("confidence") or 0.0, 2),
                 "txn_type": normalize_type(r),

@@ -1595,12 +1595,14 @@ POINTS_EXPIRY_WARNING_DAYS = 60
 
 def _seed_cards(conn):
     """Create a bare card entity for every distinct card name seen in
-    transactions or reward summaries. Existing (incl. archived) rows win."""
+    transactions, statements or reward summaries, so a card known only
+    from a statement record (no parsed transactions) still exists.
+    Existing (incl. archived) rows win."""
     if not _table_exists(conn, "cards"):
         return 0
     now = datetime.now().isoformat(timespec="seconds")
     before = conn.total_changes
-    for table in ("transactions", "reward_points"):
+    for table in ("transactions", "statements", "reward_points"):
         if _table_exists(conn, table):
             conn.execute(
                 f"INSERT OR IGNORE INTO cards (name, created_at, updated_at) "

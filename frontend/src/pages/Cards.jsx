@@ -283,10 +283,14 @@ export default function Cards() {
                 <> · Fees+interest {formatRupee((c.fees || 0) + (c.interest || 0))} · Net cost {formatRupee(c.net_cost ?? c.total)}</>
               )}
             </p>
-            <DonutChart
-              data={c.categories.filter((x) => x.total > 0).slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
-              height={220}
-            />
+            {c.categories.some((x) => x.total > 0) ? (
+              <DonutChart
+                data={c.categories.filter((x) => x.total > 0).slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
+                height={220}
+              />
+            ) : (
+              <p className="mb-3 text-sm text-faint">No category spend yet.</p>
+            )}
 
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 font-data text-xs">
               {c.credit_limit != null && (
@@ -324,12 +328,6 @@ export default function Cards() {
 
             <WaiverProgress waiver={c.fee_waiver} />
 
-            {c.categories.length > 0 && (
-              <DonutChart
-                data={c.categories.slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
-                height={220}
-              />
-            )}
 
             {editingId === c.id ? (
               <div className="mt-4 border-t border-border/60 pt-4">

@@ -304,12 +304,14 @@ export default function Overview() {
             ? 'before refunds & cashback'
             : 'debits − refunds − cashback − reversals'}
           accent="accent"
+          spark={view.rows.map((r) => r.total)}
         />
         <StatCard
           label="Monthly Avg"
           prefix="₹"
           value={formatINR(view.monthlyAvg)}
           sub={`over ${plural(view.n, 'month')}`}
+          spark={view.rows.map((r) => r.total)}
         />
         <StatCard
           label="Savings Rate"
@@ -338,7 +340,7 @@ export default function Overview() {
           className="mt-4 flex flex-wrap items-center gap-2 font-data text-xs"
           aria-label="Statement reconciliation summary"
         >
-          <span className="font-sora text-[11px] font-semibold uppercase tracking-[0.09em] text-faint">
+          <span className="text-[13px] font-medium text-faint">
             Statement reconciliation
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-green/40 bg-green/10 px-2.5 py-1 text-green">
@@ -347,7 +349,7 @@ export default function Overview() {
           </span>
           {reconciliation.warn > 0 && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-accent">
-              <span aria-hidden="true">⚠</span>
+              <span aria-hidden="true">!</span>
               {plural(reconciliation.warn, 'statement')} need{reconciliation.warn === 1 ? 's' : ''} a look
             </span>
           )}
@@ -419,7 +421,7 @@ export default function Overview() {
         <RoundingNote className="mt-3" />
       </Card>
 
-      <h2 className="mb-3 mt-8 font-sora text-[13px] font-semibold uppercase tracking-[0.09em] text-muted">
+      <h2 className="mb-3 mt-8 text-base font-semibold tracking-tight text-text">
         Top Insights {fullRange ? '' : '(across all statements)'}
       </h2>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

@@ -4,10 +4,11 @@ import {
   Area, Line, ComposedChart,
 } from 'recharts'
 import { colorFor, formatINR, formatCompactINR, formatMonth, roundINR } from '../api'
+import { chartColors, useTheme } from '../theme'
 
-const AXIS = { fontSize: 11, fill: '#8fa2bc', fontFamily: 'DM Mono, monospace' }
-const GRID = 'rgba(148, 163, 184, 0.14)'
-const LEGEND_STYLE = { fontSize: 11, fontFamily: 'Sora, sans-serif', color: '#a3b3c9' }
+const FONT = 'Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+const axisTick = (c) => ({ fontSize: 12, fill: c.axis, fontFamily: FONT })
+const legendStyle = (c) => ({ fontSize: 12, fontFamily: FONT, color: c.legend })
 
 /**
  * Shared tooltip. `unit` is '₹' for money or e.g. 'pts' for reward points.
@@ -22,7 +23,7 @@ export function TooltipBox({ active, payload, label, unit = '₹', labelFormatte
   const fmt = (v) => (unit === '₹' ? `₹${formatINR(v)}` : `${formatINR(v)} ${unit}`)
 
   return (
-    <div className="min-w-40 rounded-xl border border-border bg-[#0d1524]/95 px-3 py-2.5 shadow-lift backdrop-blur">
+    <div className="glass min-w-44 rounded-2xl border border-border/80 px-3.5 py-3 shadow-lift">
       {label != null && label !== '' && (
         <div className="mb-1.5 font-sora text-xs font-semibold text-text">
           {labelFormatter ? labelFormatter(label) : label}
@@ -53,6 +54,7 @@ export function TooltipBox({ active, payload, label, unit = '₹', labelFormatte
 }
 
 export function DonutChart({ data, height = 280, unit = '₹' }) {
+  const c = chartColors(useTheme())
   // data: [{ name, value }] — values are rounded by callers so the legend,
   // tooltip and any table beside the chart all agree.
   const total = data.reduce((acc, d) => acc + roundINR(d.value), 0)
@@ -67,8 +69,12 @@ export function DonutChart({ data, height = 280, unit = '₹' }) {
             innerRadius="58%"
             outerRadius="82%"
             paddingAngle={2}
-            cornerRadius={3}
-            stroke="#0d1524"
+            label={({ percent }) =>
+              percent >= 0.12 ? `${Math.round(percent * 100)}%` : ''
+            }
+            labelLine={false}
+            cornerRadius={6}
+            stroke={c.donutStroke}
             strokeWidth={2}
           >
             {data.map((d, i) => (
@@ -79,7 +85,7 @@ export function DonutChart({ data, height = 280, unit = '₹' }) {
           <Legend
             iconType="circle"
             iconSize={8}
-            wrapperStyle={LEGEND_STYLE}
+            wrapperStyle={legendStyle(c)}
             formatter={(value) => {
               const row = data.find((d) => d.name === value)
               const pct = row && total ? Math.round((roundINR(row.value) / total) * 100) : 0
@@ -93,29 +99,38 @@ export function DonutChart({ data, height = 280, unit = '₹' }) {
 }
 
 export function HorizontalBarChart({ data, dataKey = 'total', nameKey = 'name', height = 320, seriesName = 'Spend' }) {
+  const c = chartColors(useTheme())
   return (
     <div role="img" aria-label={`Bar chart of ${seriesName.toLowerCase()} by ${nameKey}`}>
       <ResponsiveContainer width="100%" height={height}>
         <BarChart data={data} layout="vertical" margin={{ left: 8, right: 56, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke={GRID} horizontal={false} />
+          <defs>
+            {data.map((d, i) => (
+              <linearGradient key={d[nameKey]} id={`bar-grad-${i}`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor={colorFor(d[nameKey], i)} stopOpacity={0.55} />
+                <stop offset="100%" stopColor={colorFor(d[nameKey], i)} />
+              </linearGradient>
+            ))}
+          </defs>
+          <CartesianGrid stroke={c.grid} horizontal={false} />
           <XAxis
             type="number"
-            tick={AXIS}
-            axisLine={{ stroke: GRID }}
+            tick={axisTick(c)}
+            axisLine={{ stroke: c.grid }}
             tickLine={false}
             tickFormatter={(v) => formatCompactINR(v)}
           />
-          <YAxis type="category" dataKey={nameKey} tick={AXIS} tickLine={false} axisLine={false} width={132} />
-          <Tooltip content={<TooltipBox />} cursor={{ fill: 'rgba(251,191,36,0.07)' }} />
-          <Bar dataKey={dataKey} name={seriesName} radius={[0, 5, 5, 0]} maxBarSize={26}>
+          <YAxis type="category" dataKey={nameKey} tick={axisTick(c)} tickLine={false} axisLine={false} width={132} />
+          <Tooltip content={<TooltipBox />} cursor={{ fill: c.cursor }} />
+          <Bar dataKey={dataKey} name={seriesName} radius={[0, 8, 8, 0]} maxBarSize={26}>
             {data.map((d, i) => (
-              <Cell key={d[nameKey]} fill={colorFor(d[nameKey], i)} />
+              <Cell key={d[nameKey]} fill={`url(#bar-grad-${i})`} />
             ))}
             <LabelList
               dataKey={dataKey}
               position="right"
               formatter={(v) => formatCompactINR(v)}
-              style={{ fontSize: 11, fill: '#a3b3c9', fontFamily: 'DM Mono, monospace' }}
+              style={{ fontSize: 12, fill: c.legend, fontFamily: FONT }}
             />
           </Bar>
         </BarChart>
@@ -130,6 +145,7 @@ export function HorizontalBarChart({ data, dataKey = 'total', nameKey = 'name', 
  * range grows so no month is silently skipped.
  */
 export function StackedAreaChart({ data, categories, onMonthClick, height = 380, xTickFormatter }) {
+  const c = chartColors(useTheme())
   const crowded = data.length > 7
   return (
     <div
@@ -145,12 +161,12 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
           }}
           style={onMonthClick ? { cursor: 'pointer' } : undefined}
         >
-          <CartesianGrid stroke={GRID} vertical={false} />
+          <CartesianGrid stroke={c.grid} vertical={false} />
           <XAxis
             dataKey="month"
-            tick={AXIS}
+            tick={axisTick(c)}
             tickLine={false}
-            axisLine={{ stroke: GRID }}
+            axisLine={{ stroke: c.grid }}
             tickFormatter={xTickFormatter}
             interval={0}
             angle={crowded ? -35 : 0}
@@ -159,7 +175,7 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
             tickMargin={8}
           />
           <YAxis
-            tick={AXIS}
+            tick={axisTick(c)}
             tickLine={false}
             axisLine={false}
             width={64}
@@ -167,16 +183,24 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
           />
           <Tooltip
             content={<TooltipBox labelFormatter={formatMonth} />}
-            cursor={{ stroke: 'rgba(251,191,36,0.35)', strokeDasharray: '4 4' }}
+            cursor={{ stroke: c.accent, strokeOpacity: 0.4, strokeDasharray: '4 4' }}
           />
           <Legend
             verticalAlign="top"
             align="right"
             iconType="circle"
             iconSize={8}
-            wrapperStyle={{ ...LEGEND_STYLE, paddingBottom: 12 }}
+            wrapperStyle={{ ...legendStyle(c), paddingBottom: 12 }}
             formatter={(value) => (value === '__total' ? 'Monthly total (line)' : value)}
           />
+          <defs>
+            {categories.map((cat, i) => (
+              <linearGradient key={cat} id={`area-grad-${i}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={colorFor(cat, i)} stopOpacity={0.75} />
+                <stop offset="100%" stopColor={colorFor(cat, i)} stopOpacity={0.25} />
+              </linearGradient>
+            ))}
+          </defs>
           {categories.map((cat, i) => (
             <Area
               key={cat}
@@ -185,18 +209,18 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
               name={cat}
               stackId="1"
               stroke={colorFor(cat, i)}
-              fill={colorFor(cat, i)}
-              fillOpacity={0.45}
-              strokeWidth={1}
+              fill={`url(#area-grad-${i})`}
+              fillOpacity={1}
+              strokeWidth={1.5}
             />
           ))}
           <Line
             type="monotone"
             dataKey="__total"
             name="Monthly total (line)"
-            stroke="#fbbf24"
+            stroke={c.accent}
             strokeWidth={2.5}
-            dot={{ r: 2.5, fill: '#fbbf24', strokeWidth: 0 }}
+            dot={{ r: 2.5, fill: c.accent, strokeWidth: 0 }}
             activeDot={{ r: 4 }}
           />
         </ComposedChart>
@@ -206,6 +230,7 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
 }
 
 export function IncomeSpendBar({ income, spend, height = 92 }) {
+  const c = chartColors(useTheme())
   const saved = Math.max(roundINR(income) - roundINR(spend), 0)
   const data = [{ name: 'Monthly', Spent: roundINR(spend), Saved: saved }]
   return (
@@ -215,9 +240,17 @@ export function IncomeSpendBar({ income, spend, height = 92 }) {
           <XAxis type="number" hide domain={[0, Math.max(roundINR(income), roundINR(spend), 1)]} />
           <YAxis type="category" dataKey="name" hide />
           <Tooltip content={<TooltipBox />} cursor={false} />
-          <Legend iconType="circle" iconSize={8} wrapperStyle={LEGEND_STYLE} />
-          <Bar dataKey="Spent" name="Spent" stackId="a" fill="#f59e0b" radius={[5, 0, 0, 5]} maxBarSize={30} />
-          <Bar dataKey="Saved" name="Saved" stackId="a" fill="#10b981" radius={[0, 5, 5, 0]} maxBarSize={30} />
+          <Legend iconType="circle" iconSize={8} wrapperStyle={legendStyle(c)} />
+          <Bar dataKey="Spent" name="Spent" stackId="a" fill={c.spent} radius={[8, 0, 0, 8]} maxBarSize={34}>
+            <LabelList dataKey="Spent" position="insideLeft" offset={10}
+              formatter={(v) => (income ? `Spent ${Math.round((v / income) * 100)}%` : '')}
+              style={{ fontSize: 12, fontWeight: 600, fill: '#fff', fontFamily: FONT }} />
+          </Bar>
+          <Bar dataKey="Saved" name="Saved" stackId="a" fill={c.saved} radius={[0, 8, 8, 0]} maxBarSize={34}>
+            <LabelList dataKey="Saved" position="insideRight" offset={10}
+              formatter={(v) => (income && v > 0 ? `Saved ${Math.round((v / income) * 100)}%` : '')}
+              style={{ fontSize: 12, fontWeight: 600, fill: '#fff', fontFamily: FONT }} />
+          </Bar>
         </BarChart>
       </ResponsiveContainer>
     </div>

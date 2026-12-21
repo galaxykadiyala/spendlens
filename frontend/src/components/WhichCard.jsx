@@ -102,7 +102,7 @@ export default function WhichCard({ className = '' }) {
                   className={`flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 rounded-xl border px-4 py-3 ${
                     r.recommended
                       ? 'border-accent/50 bg-accent/[0.08]'
-                      : 'border-border/70 bg-white/[0.02]'
+                      : 'border-border/70 bg-surface/50'
                   }`}
                 >
                   <span className="font-sora text-sm text-text">

@@ -77,7 +77,7 @@ function LatestCard({ item }) {
       </dl>
       {pctPaid != null && (
         <div
-          className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.07]"
+          className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface"
           role="progressbar"
           aria-valuenow={Math.round(pctPaid)}
           aria-valuemin={0}

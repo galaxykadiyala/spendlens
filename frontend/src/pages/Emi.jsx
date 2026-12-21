@@ -69,7 +69,7 @@ function PlanCard({ plan }) {
 
       {progress != null && (
         <div
-          className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.06]"
+          className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface"
           role="progressbar"
           aria-valuenow={progress}
           aria-valuemin={0}
@@ -217,7 +217,7 @@ export default function Emi() {
                 key={m.month}
                 className="rounded-xl border border-border/70 bg-surface/50 px-3 py-2"
               >
-                <div className="font-data text-[11px] uppercase tracking-wide text-faint">
+                <div className="font-data text-xs text-faint">
                   {formatMonth(m.month)}
                 </div>
                 <div className="font-data text-sm font-medium text-text">

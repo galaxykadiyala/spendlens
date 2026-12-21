@@ -10,6 +10,7 @@ import {
 } from '../components/Common'
 import { TooltipBox } from '../components/Charts'
 import WhichCard from '../components/WhichCard'
+import { chartColors, useTheme } from '../theme'
 
 /** Rates arrive as numbers like 1.5; show at most two decimals, no trailing zeros. */
 function formatRate(n) {
@@ -19,6 +20,7 @@ function formatRate(n) {
 }
 
 export default function Rewards() {
+  const chart = chartColors(useTheme())
   const [summary, setSummary] = useState([])
   const [rates, setRates] = useState([])
   const [optimize, setOptimize] = useState([])
@@ -117,10 +119,10 @@ export default function Rewards() {
         <div role="img" aria-label="Line chart of points balance per card over time">
           <ResponsiveContainer width="100%" height={340}>
             <LineChart data={trend} margin={{ left: 4, right: 12, top: 8, bottom: crowded ? 8 : 0 }}>
-              <CartesianGrid stroke="rgba(148, 163, 184, 0.14)" vertical={false} />
+              <CartesianGrid stroke={chart.grid} vertical={false} />
               <XAxis
                 dataKey="month"
-                tick={{ fontSize: 11, fill: '#8fa2bc', fontFamily: 'DM Mono, monospace' }}
+                tick={{ fontSize: 12, fill: chart.axis }}
                 tickLine={false}
                 axisLine={{ stroke: 'rgba(148, 163, 184, 0.14)' }}
                 tickFormatter={formatMonthShort}
@@ -131,7 +133,7 @@ export default function Rewards() {
                 tickMargin={8}
               />
               <YAxis
-                tick={{ fontSize: 11, fill: '#8fa2bc', fontFamily: 'DM Mono, monospace' }}
+                tick={{ fontSize: 12, fill: chart.axis }}
                 tickLine={false}
                 axisLine={false}
                 width={64}
@@ -146,7 +148,7 @@ export default function Rewards() {
                 align="right"
                 iconType="circle"
                 iconSize={8}
-                wrapperStyle={{ fontSize: 11, fontFamily: 'Sora, sans-serif', color: '#a3b3c9', paddingBottom: 12 }}
+                wrapperStyle={{ fontSize: 12, color: chart.legend, paddingBottom: 12 }}
               />
               {cards.map((c, i) => (
                 <Line

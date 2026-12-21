@@ -1,4 +1,5 @@
 import { daysUntil, formatRupee, plural } from '../api'
+import Icon from './icons'
 
 /* Shared control / table classes so every view looks like one product. */
 export const inputClass =
@@ -7,9 +8,9 @@ export const selectClass =
   'rounded-lg border border-border bg-bg/70 px-2.5 py-1.5 font-data text-xs text-text transition-colors hover:border-faint/60 focus:border-accent/60'
 export const btnClass =
   'inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:border-faint/60 hover:text-text disabled:cursor-not-allowed disabled:opacity-40'
-export const thClass = 'px-3 py-2.5 text-[11px] font-medium uppercase tracking-[0.08em] text-faint'
+export const thClass = 'px-3 py-2.5 text-xs font-semibold text-faint'
 export const tdClass = 'px-3 py-2.5 text-sm'
-export const rowClass = 'border-b border-border/50 transition-colors last:border-0 hover:bg-white/[0.025]'
+export const rowClass = 'border-b border-border/50 transition-colors last:border-0 hover:bg-surface/60'
 
 export function PageHeader({ title, subtitle, children }) {
   return (
@@ -18,7 +19,7 @@ export function PageHeader({ title, subtitle, children }) {
         <h1 className="font-sora text-2xl font-bold tracking-tight text-text sm:text-[28px] sm:leading-9">
           {title}
         </h1>
-        {subtitle && <p className="mt-1 font-data text-[13px] text-muted">{subtitle}</p>}
+        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
       </div>
       {children && (
         <div className="flex flex-wrap items-center gap-2">{children}</div>
@@ -29,16 +30,16 @@ export function PageHeader({ title, subtitle, children }) {
 
 export function Card({ title, subtitle, action, children, className = '' }) {
   return (
-    <section className={`surface rounded-2xl border border-border/80 p-4 sm:p-5 ${className}`}>
+    <section className={`surface card-hover rounded-3xl border border-border/70 p-4 sm:p-5 ${className}`}>
       {(title || action) && (
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             {title && (
-              <h2 className="font-sora text-[13px] font-semibold uppercase tracking-[0.09em] text-muted">
+              <h2 className="text-base font-semibold tracking-tight text-text">
                 {title}
               </h2>
             )}
-            {subtitle && <p className="mt-1 font-data text-xs text-faint">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-[13px] text-faint">{subtitle}</p>}
           </div>
           {action}
         </div>
@@ -56,26 +57,28 @@ export function Loading({ label = 'Loading…' }) {
         {[0, 1, 2].map((i) => (
           <div
             key={i}
-            className="surface h-28 animate-pulse rounded-2xl border border-border/80 p-5"
+            className="surface h-28 rounded-3xl border border-border/70 p-5"
             style={{ animationDelay: `${i * 120}ms` }}
           >
-            <div className="h-3 w-24 rounded bg-white/10" />
-            <div className="mt-4 h-7 w-36 rounded bg-white/10" />
-            <div className="mt-3 h-3 w-28 rounded bg-white/[0.07]" />
+            <div className="skeleton animate-shimmer h-3 w-24 rounded-full" />
+            <div className="skeleton animate-shimmer mt-4 h-7 w-36 rounded-lg" />
+            <div className="skeleton animate-shimmer mt-3 h-3 w-28 rounded-full" />
           </div>
         ))}
       </div>
-      <div aria-hidden="true" className="surface mt-4 h-64 animate-pulse rounded-2xl border border-border/80" />
+      <div aria-hidden="true" className="skeleton animate-shimmer mt-4 h-64 rounded-3xl border border-border/70" />
     </div>
   )
 }
 
 export function EmptyState({ message = 'No data yet. Parse some statements first.', title }) {
   return (
-    <div className="surface flex min-h-56 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border px-6 py-12 text-center">
-      <span aria-hidden="true" className="text-3xl">📭</span>
-      {title && <p className="font-sora text-base font-semibold text-text">{title}</p>}
-      <p className="max-w-md font-data text-sm leading-relaxed text-muted">{message}</p>
+    <div className="surface flex flex-col items-center justify-center gap-2 rounded-3xl border border-dashed border-border px-6 py-10 text-center">
+      <span aria-hidden="true" className="mb-1 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/10 text-accent">
+        <Icon name="inbox" className="h-6 w-6" />
+      </span>
+      {title && <p className="text-base font-semibold text-text">{title}</p>}
+      <p className="max-w-md text-sm leading-relaxed text-muted">{message}</p>
     </div>
   )
 }
@@ -84,11 +87,13 @@ export function ErrorState({ message = 'Something went wrong while loading this 
   return (
     <div
       role="alert"
-      className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-red/40 bg-red/[0.06] px-6 py-12 text-center"
+      className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-red/40 bg-red/[0.06] px-6 py-10 text-center"
     >
-      <span aria-hidden="true" className="text-3xl">⚠️</span>
-      <p className="max-w-md font-sora text-base font-semibold text-text">Couldn’t load this view</p>
-      <p className="max-w-md font-data text-sm leading-relaxed text-muted">{message}</p>
+      <span aria-hidden="true" className="flex h-12 w-12 items-center justify-center rounded-2xl bg-red/10 text-red">
+        <Icon name="alert" className="h-6 w-6" />
+      </span>
+      <p className="max-w-md text-base font-semibold text-text">Couldn’t load this view</p>
+      <p className="max-w-md text-sm leading-relaxed text-muted">{message}</p>
       {onRetry && (
         <button type="button" onClick={onRetry} className={btnClass}>
           Try again
@@ -116,7 +121,7 @@ export function InsightCard({ insight }) {
   const dot = { red: 'bg-red', amber: 'bg-accent', green: 'bg-green' }[insight.level] || 'bg-faint'
   return (
     <article
-      className={`surface rounded-2xl border border-border/80 border-l-4 p-5 ${styles[insight.level] || 'border-l-border'}`}
+      className={`surface card-hover rounded-3xl border border-border/70 border-l-4 p-5 ${styles[insight.level] || 'border-l-border'}`}
     >
       <div className="flex items-start gap-2.5">
         <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot}`} />

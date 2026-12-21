@@ -1,38 +1,54 @@
 /** @type {import('tailwindcss').Config} */
+// Colors are CSS-variable design tokens (see src/index.css) so every
+// utility class re-themes instantly when [data-theme] flips.
+const token = (name) => `rgb(var(--c-${name}) / <alpha-value>)`
+
 export default {
   content: ['./index.html', './src/**/*.{js,jsx}'],
   theme: {
     extend: {
       colors: {
-        bg: '#090e1a',
-        card: '#101827',
-        surface: '#16202f',
-        border: '#24334d',
-        accent: '#fbbf24',
-        green: '#34d399',
-        red: '#f87171',
-        text: '#f1f5f9',
-        // Light enough for AA contrast on the card background (the old
-        // #64748b sat around 3.5:1 and was hard to read at small sizes).
-        muted: '#a3b3c9',
-        faint: '#7e90ab',
+        bg: token('bg'),
+        card: token('card'),
+        surface: token('surface'),
+        border: token('border'),
+        accent: token('accent'),
+        'accent-2': token('accent-2'),
+        green: token('green'),
+        red: token('red'),
+        text: token('text'),
+        muted: token('muted'),
+        faint: token('faint'),
       },
       fontFamily: {
-        mono: ['"DM Mono"', 'ui-monospace', 'monospace'],
-        sora: ['"Sora"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        // Humanist system stack - no webfont fetch, works fully offline.
+        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
+        sora: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
+        mono: ['ui-monospace', '"SF Mono"', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
       },
       boxShadow: {
-        card: '0 1px 2px rgba(0,0,0,0.45), 0 10px 28px -18px rgba(0,0,0,0.85)',
-        lift: '0 2px 4px rgba(0,0,0,0.4), 0 16px 36px -16px rgba(0,0,0,0.9)',
+        card: 'var(--shadow-card)',
+        lift: 'var(--shadow-lift)',
+        glow: '0 8px 32px -8px rgb(var(--c-accent) / 0.45)',
       },
       keyframes: {
         'fade-up': {
-          from: { opacity: '0', transform: 'translateY(6px)' },
+          from: { opacity: '0', transform: 'translateY(8px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
+        },
+        shimmer: {
+          from: { backgroundPosition: '200% 0' },
+          to: { backgroundPosition: '-200% 0' },
+        },
+        'pop-in': {
+          from: { opacity: '0', transform: 'translateY(10px) scale(0.98)' },
+          to: { opacity: '1', transform: 'translateY(0) scale(1)' },
         },
       },
       animation: {
-        'fade-up': 'fade-up 0.35s ease-out both',
+        'fade-up': 'fade-up 0.4s cubic-bezier(0.22, 1, 0.36, 1) both',
+        shimmer: 'shimmer 1.6s linear infinite',
+        'pop-in': 'pop-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both',
       },
     },
   },

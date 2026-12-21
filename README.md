@@ -180,7 +180,16 @@ python fetch_statements.py --since 2026-01-01 --bank hdfc   # narrow it down
 python fetch_statements.py --dry-run  # preview, change nothing
 python fetch_statements.py --unlock-only  # unlock PDFs already downloaded
 python fetch_statements.py --setup        # save name/DOB/card digits to .env
+python fetch_statements.py --include-year-end  # also fetch HDFC Year-End (see warning above)
 ```
+
+Only monthly **credit-card** statements are fetched: a subject must carry a
+card marker (card name or "credit card"), so bank-account statements (HDFC
+Combined Email Statement, ICICI Bank Statement, …), HDFC Year-End summaries
+(unless `--include-year-end`), payment/alert mail, and non-statement
+attachments (Most Important Terms & Conditions / MITC / key facts) are
+excluded. `--dry-run` prints grouped counts per card plus excluded-category
+counts instead of listing every file.
 
 It searches Gmail (IMAP) for statement emails from HDFC, HSBC, IDFC First,
 RBL, ICICI, IndusInd, Axis, Federal and Standard Chartered, saves attachments to

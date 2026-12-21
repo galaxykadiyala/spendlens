@@ -172,7 +172,8 @@ CARDS = [
     ("RBL_INDIANOIL_XTRA", "RBL IndianOil XTRA", "rbl", ["indianoil", "xtra"]),
     ("ICICI_AMAZON_PAY", "ICICI Amazon Pay", "icici", ["amazonpay", "amazon"]),
     ("INDUSIND", "IndusInd", "indusind", ["indusind"]),
-    ("AXIS_HORIZON", "Axis Horizon", "axis", ["horizon"]),
+    ("AXIS_HORIZON", "Axis Horizon", "axis",
+     ["horizon", "interactiveoneglance", "oneglance"]),
     ("AXIS_AMEX_PRIVILEGE", "Axis Amex Privilege", "axis",
      ["amex", "privilege"]),
     ("FEDERAL_ONE", "Federal One", "federal", ["federal"]),
@@ -211,6 +212,64 @@ SUBJECT_EXCLUDE_RE = re.compile(
     r"minimum amount|offer|cashback|reward|otp|alert",
     re.IGNORECASE,
 )
+# Non-card / overlapping statements seen in real mailboxes. Combined Email
+# Statement is the HDFC bank-account statement, not a credit card. Year-End
+# overlaps the monthly card statements (double-count risk, see README), so
+# it is opt-in via --include-year-end.
+COMBINED_SUBJECT_RE = re.compile(r"combined (email )?statement", re.IGNORECASE)
+YEAR_END_SUBJECT_RE = re.compile(r"year[\s-]*end statement", re.IGNORECASE)
+# Attachments that ride along with a statement email but are not statements.
+ATTACHMENT_EXCLUDE_RE = re.compile(
+    r"most important terms|terms (and|&) conditions|\bmitc\b|key fact|"
+    r"schedule of charges|welcome (letter|kit)|cardmember agreement|"
+    r"product features|fees and charges",
+    re.IGNORECASE,
+)
+
+
+# Per-bank allow patterns: a statement subject must carry a credit-card
+# marker (card name or "credit card"), not just the word "statement" —
+# every bank also emails bank-account statements (HDFC Combined, ICICI
+# "ICICI Bank Statement from ... to ...", ...), which must not be fetched.
+CARD_SUBJECT_PATTERNS = {
+    "hdfc": r"diners|swiggy|credit card",
+    "hsbc": r"credit card|live\+",
+    "idfc": r"credit card|power ?plus|first select|first power",
+    "rbl": r"credit card|indianoil|xtra",
+    "icici": r"amazon pay|credit card",
+    "indusind": r"credit card",
+    "axis": r"credit card|one glance|horizon|amex",
+    "federal": r"credit card",
+    "sc": r"credit card|ultimate",
+}
+_CARD_SUBJECT_RES = {bank: re.compile(pat, re.IGNORECASE)
+                     for bank, pat in CARD_SUBJECT_PATTERNS.items()}
+_GENERIC_CARD_RE = re.compile(
+    r"credit card|card statement|one glance|diners|swiggy|amazon pay|"
+    r"live\+|indianoil", re.IGNORECASE)
+
+
+def classify_subject(subject, include_year_end=False, bank=None):
+    """Return (keep, reason). Reason names the exclusion category."""
+    if not subject:
+        return False, "no subject"
+    if COMBINED_SUBJECT_RE.search(subject):
+        return False, "bank-account combined statement"
+    if YEAR_END_SUBJECT_RE.search(subject) and not include_year_end:
+        return False, "year-end statement (overlaps monthly)"
+    if SUBJECT_EXCLUDE_RE.search(subject):
+        return False, "payment/alert/offer mail"
+    if not STATEMENT_SUBJECT_RE.search(subject):
+        return False, "not a statement subject"
+    allow = _CARD_SUBJECT_RES.get(bank, _GENERIC_CARD_RE)
+    if not allow.search(subject):
+        return False, "no credit-card marker (likely bank-account statement)"
+    return True, ""
+
+
+def is_statement_attachment(filename):
+    """False for MITC/terms/key-facts PDFs attached to statement emails."""
+    return not ATTACHMENT_EXCLUDE_RE.search(filename or "")
 
 
 def bank_for_sender(from_header):
@@ -231,12 +290,8 @@ def bank_for_filename(filename):
     return None
 
 
-def is_statement_subject(subject):
-    if not subject:
-        return False
-    if SUBJECT_EXCLUDE_RE.search(subject):
-        return False
-    return bool(STATEMENT_SUBJECT_RE.search(subject))
+def is_statement_subject(subject, include_year_end=False, bank=None):
+    return classify_subject(subject, include_year_end, bank)[0]
 
 
 def safe_filename(name, fallback="statement.pdf"):
@@ -302,13 +357,42 @@ def imap_connect(env=None):
     conn = imaplib.IMAP4_SSL("imap.gmail.com", 993)
     try:
         conn.login(user, app_password)
-    except imaplib.IMAP4.error:
-        sys.exit(
-            "✗ Gmail IMAP login failed. Check GMAIL_ADDRESS / "
-            "GMAIL_APP_PASSWORD in .env (app password, not your Google "
-            "password; spaces in the app password are fine to remove)."
-        )
+    except imaplib.IMAP4.error as exc:
+        sys.exit(imap_login_error_message(user, app_password, exc))
     return conn
+
+
+def imap_login_error_message(user, app_password, exc):
+    """Actionable login-failure text; never includes the password itself."""
+    detail = str(exc).strip()
+    if app_password:
+        detail = detail.replace(app_password, "***")
+    lines = [
+        "✗ Gmail IMAP login failed.",
+        f"  Address in .env: {_mask_email(user)}",
+        f"  App password length: {len(app_password)} chars "
+        "(a Google app password is 16, spaces removed).",
+    ]
+    if detail:
+        lines.append(f"  Gmail said: {detail}")
+    if len(app_password) != 16:
+        lines.append(
+            "  That length is wrong for an app password — create a fresh "
+            "one at https://myaccount.google.com/apppasswords and re-run "
+            "--setup. Your normal Google password will not work here.")
+    elif "AUTHENTICATIONFAILED" in detail.upper() or "Invalid credentials" in detail:
+        lines.append(
+            "  Length looks right, so the password itself was rejected: "
+            "it may have been revoked (Google password change, or 2-Step "
+            "Verification toggled), or created under a different Google "
+            "account than GMAIL_ADDRESS. Delete it, create a fresh app "
+            "password under that exact account, and re-run --setup.")
+    else:
+        lines.append(
+            "  Check GMAIL_ADDRESS is the account the app password was "
+            "created under, 2-Step Verification is on, and IMAP is enabled "
+            "in Gmail Settings → See all settings → Forwarding and POP/IMAP.")
+    return "\n".join(lines)
 
 
 def search_statement_messages(conn, banks, since):
@@ -318,23 +402,28 @@ def search_statement_messages(conn, banks, since):
     seen_uids = set()
     for bank in banks:
         for sender in BANKS[bank]["senders"]:
-            criteria = f'(FROM "{sender}" SINCE {since_str} HASATTACHMENT)'
-            # HASATTACHMENT is a Gmail IMAP extension; fall back if rejected.
-            try:
-                status, data = conn.uid("SEARCH", None, criteria)
-                if status != "OK":
-                    raise imaplib.IMAP4.error(criteria)
-            except imaplib.IMAP4.error:
-                status, data = conn.uid(
-                    "SEARCH", None, f'(FROM "{sender}" SINCE {since_str})'
-                )
-            if status != "OK" or not data or not data[0]:
-                continue
-            for uid in data[0].split():
-                uid = uid.decode()
-                if uid not in seen_uids:
-                    seen_uids.add(uid)
-                    yield uid, bank
+            # SUBJECT narrows server-side: without it every bank email with
+            # an attachment is a "candidate" (2000+ in a real mailbox).
+            for term in ("statement", "e-statement"):
+                criteria = (f'(FROM "{sender}" SINCE {since_str} '
+                            f'SUBJECT "{term}" HASATTACHMENT)')
+                # HASATTACHMENT is a Gmail IMAP extension; fall back if rejected.
+                try:
+                    status, data = conn.uid("SEARCH", None, criteria)
+                    if status != "OK":
+                        raise imaplib.IMAP4.error(criteria)
+                except imaplib.IMAP4.error:
+                    status, data = conn.uid(
+                        "SEARCH", None,
+                        f'(FROM "{sender}" SINCE {since_str} SUBJECT "{term}")'
+                    )
+                if status != "OK" or not data or not data[0]:
+                    continue
+                for uid in data[0].split():
+                    uid = uid.decode()
+                    if uid not in seen_uids:
+                        seen_uids.add(uid)
+                        yield uid, bank
 
 
 def fetch_message(conn, uid):
@@ -358,69 +447,112 @@ def pdf_attachments(msg):
             yield safe_filename(filename), payload
 
 
-def fetch_from_gmail(banks, since, manifest, dry_run=False):
-    """Download new statement PDFs to LOCKED_DIR. Returns count downloaded."""
+def _card_label(bank, card):
+    if card and card in CARD_BY_SUFFIX:
+        return CARD_BY_SUFFIX[card][0]
+    return f"{bank.upper()} (card not identified)"
+
+
+def print_fetch_summary(planned, excluded, already, dry_run, per_card_cap=5):
+    """Grouped counts + a few examples per card, never a full dump."""
+    from collections import Counter, defaultdict
+    verb = "would download" if dry_run else "downloaded"
+    print(f"Statement PDFs to fetch: {len(planned)} ({verb})"
+          + (f", {already} already fetched" if already else ""))
+    by_card = defaultdict(list)
+    for item in planned:
+        by_card[_card_label(item["bank"], item["card"])].append(item)
+    for label in sorted(by_card):
+        items = sorted(by_card[label], key=lambda i: i["dest_name"])
+        print(f"  {label}: {len(items)}")
+        for item in items[:per_card_cap]:
+            print(f"    - {item['dest_name']} ({item['size_kb']:.0f} KB)")
+        if len(items) > per_card_cap:
+            print(f"    … and {len(items) - per_card_cap} more")
+    if excluded:
+        print("Excluded:")
+        for reason, count in Counter(excluded).most_common():
+            print(f"  {reason}: {count}")
+
+
+def fetch_from_gmail(banks, since, manifest, dry_run=False,
+                     include_year_end=False):
+    """Download new statement PDFs to LOCKED_DIR. Returns count downloaded.
+
+    Only monthly credit-card statements: bank-account combined statements,
+    year-end summaries (unless include_year_end), payment/alert mail and
+    non-statement attachments (MITC/terms/key facts) are excluded and
+    counted in the summary. Axis "Interactive One Glance Statement" mail is
+    kept: it is the monthly Axis Horizon card statement (the Amex Privilege
+    statement arrives separately), and the parser handles Axis statements.
+    """
     conn = imap_connect()
-    downloaded = 0
+    planned, excluded, already = [], [], 0
     try:
         candidates = list(search_statement_messages(conn, banks, since))
         print(f"Gmail: {len(candidates)} candidate statement email(s) "
               f"since {since.isoformat()}")
         for uid, bank_hint in candidates:
             if uid in manifest["messages"]:
+                already += 1
                 continue
             msg = fetch_message(conn, uid)
             if msg is None:
                 continue
             subject = _decode(msg.get("Subject", ""))
-            if not is_statement_subject(subject):
-                continue
             bank = bank_for_sender(msg.get("From", "")) or bank_hint
+            keep, reason = classify_subject(subject, include_year_end, bank)
+            if not keep:
+                excluded.append(reason)
+                continue
             hint = extract_password_hint(msg)
-            saved = []
+            try:
+                msg_date = email.utils.parsedate_to_datetime(msg.get("Date"))
+                stamp = msg_date.strftime("%Y-%m-%d")
+            except Exception:
+                stamp = date.today().isoformat()
             for filename, payload in pdf_attachments(msg):
+                if not is_statement_attachment(filename):
+                    excluded.append("non-statement attachment (terms/MITC/etc.)")
+                    continue
                 digest = sha256_bytes(payload)
                 if digest in manifest["files"]:
+                    already += 1
                     continue
-                # Prefix with bank + date so files sort and never collide
-                # across banks that reuse generic names like "statement.pdf".
-                try:
-                    msg_date = email.utils.parsedate_to_datetime(msg.get("Date"))
-                    stamp = msg_date.strftime("%Y-%m-%d")
-                except Exception:
-                    stamp = date.today().isoformat()
                 card = detect_card(f"{subject} {filename}", bank)
                 prefix = f"{bank}_{card.lower()}" if card else bank
                 dest_name = f"{prefix}_{stamp}_{filename}"
                 dest = LOCKED_DIR / dest_name
                 if dest.exists() and sha256_bytes(dest.read_bytes()) != digest:
                     dest_name = f"{prefix}_{stamp}_{digest[:8]}_{filename}"
-                    dest = LOCKED_DIR / dest_name
-                if dry_run:
-                    print(f"  [dry-run] would download {dest_name} "
-                          f"({len(payload) / 1024:.0f} KB) — {subject[:60]}")
-                else:
-                    LOCKED_DIR.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(payload)
-                    manifest["files"][digest] = {
-                        "file": dest_name, "bank": bank, "card": card,
-                        "hint": hint,
-                        "subject": subject, "fetched": datetime.now().isoformat(),
-                    }
-                    print(f"  ↓ {dest_name} ({len(payload) / 1024:.0f} KB)")
-                saved.append(dest_name)
-                downloaded += 1
-            if saved and not dry_run:
-                manifest["messages"][uid] = {
-                    "bank": bank, "subject": subject, "files": saved,
-                }
+                planned.append({
+                    "uid": uid, "bank": bank, "card": card, "hint": hint,
+                    "subject": subject, "dest_name": dest_name,
+                    "digest": digest, "payload": payload,
+                    "size_kb": len(payload) / 1024,
+                })
+        print_fetch_summary(planned, excluded, already, dry_run)
+        if dry_run:
+            return len(planned)
+        for item in planned:
+            LOCKED_DIR.mkdir(parents=True, exist_ok=True)
+            (LOCKED_DIR / item["dest_name"]).write_bytes(item["payload"])
+            manifest["files"][item["digest"]] = {
+                "file": item["dest_name"], "bank": item["bank"],
+                "card": item["card"], "hint": item["hint"],
+                "subject": item["subject"],
+                "fetched": datetime.now().isoformat(),
+            }
+            entry = manifest["messages"].setdefault(
+                item["uid"], {"bank": item["bank"],
+                              "subject": item["subject"], "files": []})
+            entry["files"].append(item["dest_name"])
+        return len(planned)
     finally:
         try:
             conn.logout()
         except Exception:
             pass
-    return downloaded
-
 
 
 # --------------------------------------------------------------------------- #
@@ -715,6 +847,7 @@ def unlock_all(banks, manifest, dry_run=False):
     meta = {v.get("file"): v
             for v in (manifest or {}).get("files", {}).values()}
     warned_identity = False
+    dry_listed = 0
     for src in sorted(LOCKED_DIR.glob("*.pdf")):
         bank = bank_for_filename(src.name)
         if banks and bank not in banks:
@@ -735,7 +868,9 @@ def unlock_all(banks, manifest, dry_run=False):
             have = ("explicit password set" if explicit else
                     f"{len(derived)} derived candidate(s)" if derived else
                     "NO password / identity in .env")
-            print(f"  [dry-run] would unlock {src.name} [{label}, {have}]")
+            if dry_listed < 10:
+                print(f"  [dry-run] would unlock {src.name} [{label}, {have}]")
+            dry_listed += 1
             continue
         if not candidates and not warned_identity:
             warned_identity = True
@@ -756,6 +891,9 @@ def unlock_all(banks, manifest, dry_run=False):
             print(f"  ✗ {src.name}: {result}{hint}")
             if dest.exists():  # partial write from a failed save
                 dest.unlink()
+    if dry_run and dry_listed > 10:
+        print(f"  [dry-run] … and {dry_listed - 10} more to unlock "
+              f"({dry_listed} total)")
     return stats
 
 
@@ -879,6 +1017,9 @@ def main():
                     help="Skip Gmail; just unlock PDFs already in data/statements_locked/")
     ap.add_argument("--setup", action="store_true",
                     help="Interactive setup: save name/DOB/card digits to local .env")
+    ap.add_argument("--include-year-end", action="store_true",
+                    help="Also fetch HDFC Year-End statements (overlaps "
+                         "monthly statements; double-count risk)")
     ap.add_argument("--parse", action="store_true",
                     help="After fetch+unlock, run the SpendLens parser")
     args = ap.parse_args()
@@ -899,7 +1040,8 @@ def main():
     manifest = load_manifest()
 
     if not args.unlock_only:
-        n = fetch_from_gmail(banks, since, manifest, dry_run=args.dry_run)
+        n = fetch_from_gmail(banks, since, manifest, dry_run=args.dry_run,
+                             include_year_end=args.include_year_end)
         print(f"Downloaded {n} new PDF(s)" + (" (dry-run)" if args.dry_run else ""))
         if not args.dry_run:
             save_manifest(manifest)

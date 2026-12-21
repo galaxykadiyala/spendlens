@@ -79,6 +79,7 @@ DETECTION = {
     "Amazon ICICI":      ["AMAZON PAY ICICI", "AMAZON PAY ICICI BANK",
                           "AMAZON PAY CREDIT CARD", "AMAZONPAYCC@ICICIBANK"],
     "IndusInd":          ["INDUSIND BANK CREDIT CARD", "INDUSIND BANK"],
+    "Axis Horizon":      ["AXIS BANK HORIZON", "HORIZON CREDIT CARD"],
     "Axis Amex":         ["AXIS BANK AMEX", "AXIS BANK"],
     "Standard Chartered Ultimate": ["STANDARD CHARTERED", "STANCHART",
                                     "ULTIMATE MASTERCARD", "SC.COM/IN"],
@@ -1103,6 +1104,7 @@ CARD_PARSER = {
     "RBL IndianOil": parse_rbl,
     "Amazon ICICI": parse_icici,
     "IndusInd": parse_indusind,
+    "Axis Horizon": parse_generic,
     "Axis Amex": parse_generic,
     "Standard Chartered Ultimate": parse_stanchart,
 }

@@ -161,6 +161,22 @@ def test_imap_missing_var_named(monkeypatch):
     assert "GMAIL_ADDRESS and" not in str(exc.value)
 
 
+def test_imap_login_error_message_is_specific_and_masked():
+    msg = fs.imap_login_error_message(
+        "galaxy@example.com", "abcdefghijklmnop",
+        fs.imaplib.IMAP4.error(
+            "[AUTHENTICATIONFAILED] Invalid credentials (Failure)"))
+    assert "g***@example.com" in msg
+    assert "16 chars" in msg
+    assert "AUTHENTICATIONFAILED" in msg
+    assert "revoked" in msg
+    assert "abcdefghijklmnop" not in msg
+    short = fs.imap_login_error_message(
+        "galaxy@example.com", "short", fs.imaplib.IMAP4.error("nope"))
+    assert "5 chars" in short and "length is wrong" in short
+    assert "short" not in short.split("Gmail said:")[0]
+
+
 def _setup_inputs(visible, hidden):
     visible, hidden = iter(visible), iter(hidden)
     return (lambda prompt="": next(visible)), (lambda prompt="": next(hidden))
@@ -261,3 +277,100 @@ def test_loader_crlf_bom_export_quotes(tmp_path):
     assert environ["GMAIL_ADDRESS"] == "galaxy@example.com"
     assert environ["GMAIL_APP_PASSWORD"] == "abcd efgh ijkl mnop"
     assert environ["STATEMENT_NAME"] == "GALAXY KADIYALA"
+
+
+# --- statement filtering: Galaxy's real mailbox noise --------------------- #
+
+def test_classify_subject_excludes_non_card_statements():
+    # HDFC bank-account statement, not a credit card
+    assert fs.classify_subject(
+        "HDFC Bank Combined Email Statement for December-2025") == (
+        False, "bank-account combined statement")
+    # Year-End overlaps monthly -> excluded unless opted in
+    keep, reason = fs.classify_subject(
+        "HDFC BANK Credit Card Year End Statement Summary")
+    assert not keep and "year-end" in reason
+    assert fs.is_statement_subject(
+        "HDFC BANK Credit Card Year End Statement Summary",
+        include_year_end=True)
+    # Real monthly card statements kept
+    assert fs.is_statement_subject(
+        "Your HDFC Bank - Diners Black Credit Card Statement - December")
+    assert fs.is_statement_subject(
+        "Your HDFC Bank - Swiggy BLCK HDFC Bank Credit Card Statement")
+    assert fs.is_statement_subject(
+        "Your HSBC Credit Card statement (HSBC LIVE+ CREDIT CARD)")
+    assert fs.is_statement_subject(
+        "Your Axis Bank Amex Privilege Credit Card Statement ending XX9740")
+
+
+def test_axis_one_glance_is_horizon_statement():
+    subject = ("Access your Interactive One Glance Statement "
+               "for November 2026")
+    assert fs.is_statement_subject(subject)
+    assert fs.detect_card(subject, "axis") == "AXIS_HORIZON"
+
+
+def test_statement_attachment_filter():
+    assert not fs.is_statement_attachment(
+        "Most Important Terms & Conditions.pdf")
+    assert not fs.is_statement_attachment("MITC.pdf")
+    assert not fs.is_statement_attachment("Key Facts Statement.pdf")
+    assert not fs.is_statement_attachment("Schedule of Charges.pdf")
+    assert fs.is_statement_attachment("20260304.pdf")
+    assert fs.is_statement_attachment("Credit Card Statement.pdf")
+    assert fs.is_statement_attachment(
+        "0036XXXXXXXXXX43_13-12-2025_280.pdf")
+
+
+def test_fetch_summary_groups_and_caps(capsys):
+    planned = [
+        {"bank": "hdfc", "card": "HDFC_DINERS_BLACK",
+         "dest_name": f"hdfc_diners_{i:02d}.pdf", "size_kb": 300}
+        for i in range(13)
+    ] + [{"bank": "hsbc", "card": "HSBC_LIVE_PLUS",
+          "dest_name": "hsbc_20260304.pdf", "size_kb": 3279}]
+    fs.print_fetch_summary(
+        planned,
+        ["bank-account combined statement"] * 26
+        + ["non-statement attachment (terms/MITC/etc.)"] * 13,
+        already=4, dry_run=True)
+    out = capsys.readouterr().out
+    assert "Statement PDFs to fetch: 14 (would download), 4 already fetched" in out
+    assert "HDFC Diners Black: 13" in out
+    assert "HSBC Live+: 1" in out
+    assert "… and 8 more" in out
+    assert "bank-account combined statement: 26" in out
+    assert out.count("hdfc_diners_") == 5  # capped examples
+
+
+def test_icici_bank_account_statement_excluded():
+    # Galaxy's real example: savings-account statement, not the card.
+    keep, reason = fs.classify_subject(
+        "ICICI Bank Statement from October 01, 2026 to October 31, 2026",
+        bank="icici")
+    assert not keep and "bank-account" in reason
+    assert fs.is_statement_subject(
+        "Your Amazon Pay ICICI Bank Credit Card Statement", bank="icici")
+    # Same rule generalised: generic "statement" with no card marker is out
+    # for every bank; card-marked subjects stay in.
+    for bank, account_subject, card_subject in [
+        ("hdfc", "HDFC Bank Statement for October 2026",
+         "Your HDFC Bank - Diners Black Credit Card Statement"),
+        ("idfc", "IDFC FIRST Bank Statement for October 2026",
+         "Your IDFC FIRST Select Credit Card Statement"),
+        ("rbl", "RBL Bank Statement for October 2026",
+         "Your RBL IndianOil XTRA Credit Card Statement"),
+        ("indusind", "IndusInd Bank Statement for October 2026",
+         "Your IndusInd Bank Credit Card Statement"),
+        ("federal", "Federal Bank Statement for October 2026",
+         "Your Federal Bank Credit Card Statement"),
+        ("sc", "Standard Chartered Statement for October 2026",
+         "Your Standard Chartered Ultimate Credit Card Statement"),
+        ("axis", "Axis Bank Statement for October 2026",
+         "Access your Interactive One Glance Statement for November 2026"),
+        ("hsbc", "HSBC Statement for October 2026",
+         "Your HSBC Credit Card statement (HSBC LIVE+ CREDIT CARD)"),
+    ]:
+        assert not fs.is_statement_subject(account_subject, bank=bank), bank
+        assert fs.is_statement_subject(card_subject, bank=bank), bank

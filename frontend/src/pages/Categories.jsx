@@ -256,7 +256,7 @@ export default function Categories() {
         </Card>
 
         <Card title="Breakdown" subtitle="Select a category to see its transactions" className="lg:col-span-3">
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full min-w-[520px] border-collapse">
               <caption className="sr-only">Spend breakdown by category; activate a row to see its transactions</caption>
               <thead>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, CATEGORIES, plural } from '../api'
 import {
-  Card, PageHeader, Loading, ErrorState, inputClass, btnClass, thClass, tdClass, rowClass,
+  Card, PageHeader, Loading, ErrorState, Disclosure, inputClass, btnClass, thClass, tdClass, rowClass,
 } from '../components/Common'
 
 /** Categorization rules editor: user rules (editable, win over built-ins)
@@ -192,7 +192,7 @@ export default function Rules() {
             automatically (unless you opt out), or add one above.
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full min-w-[640px] border-collapse">
               <caption className="sr-only">Your categorization rules</caption>
               <thead>
@@ -271,9 +271,9 @@ export default function Rules() {
         )}
       </Card>
 
-      <Card
+      <Disclosure
         title="Built-in rules"
-        subtitle="Read-only keyword rules shipped with SpendLens; your rules above take precedence"
+        hint="read-only · your rules win"
         className="mt-6"
       >
         <input
@@ -310,7 +310,7 @@ export default function Rules() {
             ))}
           </div>
         )}
-      </Card>
+      </Disclosure>
     </>
   )
 }

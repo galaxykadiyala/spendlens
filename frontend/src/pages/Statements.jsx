@@ -226,7 +226,7 @@ export default function Statements() {
 
       {history.length > 0 && (
         <Card title="All statements" subtitle={plural(history.length, 'statement')} className="mt-6">
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full min-w-[760px] border-collapse">
               <caption className="sr-only">All parsed statements</caption>
               <thead>

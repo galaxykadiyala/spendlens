@@ -139,3 +139,125 @@ def test_identity_from_env():
     assert ident["last_digits"]["hsbc"] == "123456"
     assert fs.identity_from_env({}) is None
     assert fs.identity_from_env({"STATEMENT_NAME": "X", "STATEMENT_DOB": "junk"}) is None
+
+
+# --- setup validation / env parsing / per-card identity ------------------- #
+
+def test_env_parsing_quotes_and_placeholders():
+    env = fs.parse_env_text(
+        '# comment\nGMAIL_ADDRESS="a@gmail.com"\n'
+        "GMAIL_APP_PASSWORD='abcd efgh'\nSTATEMENT_NAME=  Galaxy Kadiyala \n"
+        "EMPTY=\nPLACEHOLDER=you@gmail.com\n")
+    assert env["GMAIL_ADDRESS"] == "a@gmail.com"
+    assert env["GMAIL_APP_PASSWORD"] == "abcd efgh"
+    assert env["STATEMENT_NAME"] == "Galaxy Kadiyala"
+    assert env["EMPTY"] == "" and env["PLACEHOLDER"] == ""
+
+
+def test_imap_missing_var_named(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        fs.imap_connect({"GMAIL_ADDRESS": "a@gmail.com", "GMAIL_APP_PASSWORD": ""})
+    assert "GMAIL_APP_PASSWORD" in str(exc.value)
+    assert "GMAIL_ADDRESS and" not in str(exc.value)
+
+
+def _setup_inputs(visible, hidden):
+    visible, hidden = iter(visible), iter(hidden)
+    return (lambda prompt="": next(visible)), (lambda prompt="": next(hidden))
+
+
+def test_setup_reprompts_empty_then_saves(tmp_path, capsys):
+    env_path = tmp_path / ".env"
+    env_path.write_text("GMAIL_ADDRESS=\nGMAIL_APP_PASSWORD=\n")
+    inp, gp = _setup_inputs(
+        ["", "Galaxy Kadiyala", "galaxy@example.com"],
+        ["1990-05-17", "abcd efgh ijkl mnop"] + [""] * 12)
+    updates = fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
+    saved = fs.parse_env_text(env_path.read_text())
+    assert saved["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert saved["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"  # spaces stripped
+    assert updates["STATEMENT_NAME"] == "Galaxy Kadiyala"
+    out = capsys.readouterr().out
+    assert "g***@example.com" in out and "16 chars" in out
+    assert "abcdefghijklmnop" not in out and "1990-05-17" not in out
+
+
+def test_setup_aborts_on_blank_required_without_writing(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("GMAIL_ADDRESS=\n")
+    inp, gp = _setup_inputs(["", "", ""], [])
+    with pytest.raises(SystemExit):
+        fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
+    assert env_path.read_text() == "GMAIL_ADDRESS=\n"  # untouched
+
+
+def test_setup_keeps_existing_valid_values(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "STATEMENT_NAME=Galaxy Kadiyala\nSTATEMENT_DOB=1990-05-17\n"
+        "GMAIL_ADDRESS=galaxy@example.com\nGMAIL_APP_PASSWORD=abcdefghijklmnop\n")
+    inp, gp = _setup_inputs(["", ""], ["", ""] + [""] * 12)
+    fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
+    saved = fs.parse_env_text(env_path.read_text())
+    assert saved["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"
+
+
+def test_per_card_identity_and_candidates():
+    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
+           "CARD_LAST6_IDFC_POWER_PLUS": "111935",
+           "CARD_LAST6_IDFC_SELECT": "222352",
+           "CARD_LAST6_HDFC_DINERS_BLACK": "333143",
+           "CARD_LAST6_HDFC_SWIGGY": "444889"}
+    ident = fs.identity_from_env(env)
+    assert ident["card_digits"]["IDFC_POWER_PLUS"] == "111935"
+    assert ident["card_digits"]["IDFC_SELECT"] == "222352"
+    # Detected card's digits come first in DOB+digits candidates.
+    cands = fs.candidate_passwords(
+        "idfc", ident, subject="Your IDFC FIRST Select Credit Card Statement")
+    assert "17051990222352" in cands
+    assert cands.index("17051990222352") < cands.index("17051990111935")
+    # Unknown card: both siblings tried, bounded.
+    cands = fs.candidate_passwords("idfc", ident, filename="idfc_statement.pdf")
+    assert "17051990111935" in cands and "17051990222352" in cands
+    assert len(cands) <= 72
+    assert fs.detect_card("HDFC Diners Black statement", "hdfc") == "HDFC_DINERS_BLACK"
+    assert fs.detect_card("Swiggy HDFC statement", "hdfc") == "HDFC_SWIGGY"
+    assert fs.detect_card("Axis Horizon statement", "axis") == "AXIS_HORIZON"
+
+
+def test_legacy_bank_last6_still_works():
+    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
+           "CARD_LAST6_HSBC": "123456"}
+    ident = fs.identity_from_env(env)
+    assert "17051990123456" in fs.candidate_passwords("hsbc", ident)
+
+
+def test_loader_realistic_setup_file(tmp_path):
+    # Exactly the shape --setup writes: sorted keys, unquoted name with a
+    # space, no trailing spaces. Loader must read it from any cwd.
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "CARD_LAST6_IDFC_POWER_PLUS=111935\n"
+        "CARD_LAST6_IDFC_SELECT=222352\n"
+        "GMAIL_ADDRESS=galaxy@example.com\n"
+        "GMAIL_APP_PASSWORD=abcdefghijklmnop\n"
+        "STATEMENT_DOB=1990-05-17\n"
+        "STATEMENT_NAME=GALAXY KADIYALA\n")
+    environ = {}
+    fs.load_local_env(env_path, environ)
+    assert environ["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert environ["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"
+    assert environ["STATEMENT_NAME"] == "GALAXY KADIYALA"
+
+
+def test_loader_crlf_bom_export_quotes(tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_bytes(
+        b"\xef\xbb\xbfexport GMAIL_ADDRESS='galaxy@example.com'\r\n"
+        b'GMAIL_APP_PASSWORD="abcd efgh ijkl mnop"\r\n'
+        b"STATEMENT_NAME = GALAXY KADIYALA \r\n")
+    environ = {"GMAIL_ADDRESS": ""}  # empty shell var must not shadow .env
+    fs.load_local_env(env_path, environ)
+    assert environ["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert environ["GMAIL_APP_PASSWORD"] == "abcd efgh ijkl mnop"
+    assert environ["STATEMENT_NAME"] == "GALAXY KADIYALA"

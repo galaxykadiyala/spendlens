@@ -48,13 +48,55 @@ from datetime import date, datetime
 from email.header import decode_header
 from pathlib import Path
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except Exception:
-    pass
-
 ROOT = Path(__file__).resolve().parent
+
+# Placeholder values shipped in .env.example — treated as unset everywhere,
+# so copying the example can never look like a configured .env.
+ENV_PLACEHOLDERS = {
+    "you@gmail.com", "your-16-char-app-password", "your-key-here",
+}
+
+
+def clean_env_value(value):
+    """Normalise an .env value: strip whitespace/quotes, drop placeholders."""
+    v = (value or "").strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        v = v[1:-1].strip()
+    return "" if v in ENV_PLACEHOLDERS else v
+
+
+def parse_env_text(text):
+    """Parse .env content into a dict (comments/blank lines ignored)."""
+    out = {}
+    for line in (text or "").lstrip("\ufeff").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, value = line.split("=", 1)
+        out[key.strip()] = clean_env_value(value)
+    return out
+
+
+def load_local_env(env_path=None, environ=None):
+    """Load ROOT/.env into environ without needing python-dotenv.
+
+    Real environment variables win, except empty/placeholder ones, which
+    the .env value replaces. Returns the parsed dict.
+    """
+    env_path = Path(env_path) if env_path else ROOT / ".env"
+    environ = os.environ if environ is None else environ
+    if not env_path.exists():
+        return {}
+    values = parse_env_text(env_path.read_text(encoding="utf-8-sig"))
+    for key, value in values.items():
+        if value and not clean_env_value(environ.get(key)):
+            environ[key] = value
+    return values
+
+
+load_local_env()
 LOCKED_DIR = ROOT / "data" / "statements_locked"
 UNLOCKED_DIR = Path(os.environ.get("STATEMENTS_FOLDER", ROOT / "data" / "statements"))
 if not UNLOCKED_DIR.is_absolute():
@@ -102,12 +144,61 @@ BANKS = {
         "filename_markers": ["axis"],
         "env": "PDF_PASSWORD_AXIS",
     },
+    "federal": {
+        "senders": ["federalbank.co.in", "federal.bank.in"],
+        "filename_markers": ["federal"],
+        "env": "PDF_PASSWORD_FEDERAL",
+    },
     "sc": {
         "senders": ["sc.com", "standardchartered.com", "sc.bank.in"],
         "filename_markers": ["stanchart", "standardchartered", "scstatement"],
         "env": "PDF_PASSWORD_SC",
     },
 }
+
+# --------------------------------------------------------------------------- #
+# Card registry: identity is per CARD, not per bank (two IDFC cards, two
+# HDFC, two Axis...). env suffix -> CARD_LAST6_<suffix> in .env. Markers are
+# matched against normalised subject/filename text to pick the right card.
+# --------------------------------------------------------------------------- #
+CARDS = [
+    # (env suffix, label, bank, markers)
+    ("HDFC_DINERS_BLACK", "HDFC Diners Black", "hdfc", ["diners"]),
+    ("HDFC_SWIGGY", "HDFC Swiggy", "hdfc", ["swiggy"]),
+    ("HSBC_LIVE_PLUS", "HSBC Live+", "hsbc", ["liveplus", "live+"]),
+    ("IDFC_POWER_PLUS", "IDFC FIRST Power Plus", "idfc",
+     ["powerplus", "power+", "firstpower"]),
+    ("IDFC_SELECT", "IDFC FIRST Select", "idfc", ["select"]),
+    ("RBL_INDIANOIL_XTRA", "RBL IndianOil XTRA", "rbl", ["indianoil", "xtra"]),
+    ("ICICI_AMAZON_PAY", "ICICI Amazon Pay", "icici", ["amazonpay", "amazon"]),
+    ("INDUSIND", "IndusInd", "indusind", ["indusind"]),
+    ("AXIS_HORIZON", "Axis Horizon", "axis", ["horizon"]),
+    ("AXIS_AMEX_PRIVILEGE", "Axis Amex Privilege", "axis",
+     ["amex", "privilege"]),
+    ("FEDERAL_ONE", "Federal One", "federal", ["federal"]),
+    ("STANDARD_CHARTERED", "Standard Chartered", "sc",
+     ["standardchartered", "stanchart", "ultimate"]),
+]
+CARD_BY_SUFFIX = {suffix: (label, bank, markers)
+                  for suffix, label, bank, markers in CARDS}
+
+
+def _normalise(text):
+    return re.sub(r"[^a-z0-9+]", "", (text or "").lower())
+
+
+def detect_card(text, bank=None):
+    """Return card env-suffix detected in subject/filename text, or None."""
+    norm = _normalise(text)
+    if not norm:
+        return None
+    for suffix, _label, card_bank, markers in CARDS:
+        if bank and card_bank != bank:
+            continue
+        if any(_normalise(m) in norm for m in markers):
+            return suffix
+    return None
+
 
 # A subject must look like a statement, not an offer/alert. Checked locally
 # after download candidates are listed, so IMAP search stays simple.
@@ -194,12 +285,17 @@ def _decode(value):
     return "".join(out)
 
 
-def imap_connect():
-    user = os.environ.get("GMAIL_ADDRESS", "").strip()
-    app_password = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
-    if not user or not app_password:
+def imap_connect(env=None):
+    env = os.environ if env is None else env
+    user = clean_env_value(env.get("GMAIL_ADDRESS"))
+    app_password = clean_env_value(env.get("GMAIL_APP_PASSWORD")).replace(" ", "")
+    missing = [k for k, v in (("GMAIL_ADDRESS", user),
+                              ("GMAIL_APP_PASSWORD", app_password)) if not v]
+    if missing:
         sys.exit(
-            "✗ Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD in .env first.\n"
+            f"✗ {' and '.join(missing)} missing or empty in .env "
+            f"({ROOT / '.env'}).\n"
+            "  Run: python fetch_statements.py --setup\n"
             "  App password: https://myaccount.google.com/apppasswords "
             "(needs 2-Step Verification on)."
         )
@@ -293,10 +389,12 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False):
                     stamp = msg_date.strftime("%Y-%m-%d")
                 except Exception:
                     stamp = date.today().isoformat()
-                dest_name = f"{bank}_{stamp}_{filename}"
+                card = detect_card(f"{subject} {filename}", bank)
+                prefix = f"{bank}_{card.lower()}" if card else bank
+                dest_name = f"{prefix}_{stamp}_{filename}"
                 dest = LOCKED_DIR / dest_name
                 if dest.exists() and sha256_bytes(dest.read_bytes()) != digest:
-                    dest_name = f"{bank}_{stamp}_{digest[:8]}_{filename}"
+                    dest_name = f"{prefix}_{stamp}_{digest[:8]}_{filename}"
                     dest = LOCKED_DIR / dest_name
                 if dry_run:
                     print(f"  [dry-run] would download {dest_name} "
@@ -305,7 +403,8 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False):
                     LOCKED_DIR.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(payload)
                     manifest["files"][digest] = {
-                        "file": dest_name, "bank": bank, "hint": hint,
+                        "file": dest_name, "bank": bank, "card": card,
+                        "hint": hint,
                         "subject": subject, "fetched": datetime.now().isoformat(),
                     }
                     print(f"  ↓ {dest_name} ({len(payload) / 1024:.0f} KB)")
@@ -328,14 +427,16 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False):
 # Derived passwords: name + DOB (+ card digits), all local
 # --------------------------------------------------------------------------- #
 def identity_from_env(env=None):
-    """Read STATEMENT_NAME / STATEMENT_DOB / CARD_LAST4_<BANK> from .env.
+    """Read STATEMENT_NAME / STATEMENT_DOB / per-card digits from .env.
 
-    Returns dict or None if name/DOB are missing/unparseable. Values are
-    never logged anywhere.
+    Per-card: CARD_LAST6_<CARD> (e.g. CARD_LAST6_IDFC_POWER_PLUS), with
+    CARD_LAST4_<CARD> accepted. Legacy per-bank CARD_LAST6_<BANK> still
+    works as a fallback. Values are never logged anywhere.
+    Returns dict or None if name/DOB are missing/unparseable.
     """
     env = os.environ if env is None else env
-    name = (env.get("STATEMENT_NAME") or "").strip()
-    dob_raw = (env.get("STATEMENT_DOB") or "").strip()
+    name = clean_env_value(env.get("STATEMENT_NAME"))
+    dob_raw = clean_env_value(env.get("STATEMENT_DOB"))
     if not name or not dob_raw:
         return None
     dob = None
@@ -347,14 +448,49 @@ def identity_from_env(env=None):
             continue
     if dob is None:
         return None
+
+    def digits_for(suffix):
+        for key in (f"CARD_LAST6_{suffix}", f"CARD_LAST4_{suffix}"):
+            val = re.sub(r"\D", "", clean_env_value(env.get(key)))
+            if val:
+                return val
+        return ""
+
+    card_digits = {}
+    for suffix, _label, _bank, _markers in CARDS:
+        val = digits_for(suffix)
+        if val:
+            card_digits[suffix] = val
+    bank_digits = {}   # bank -> [digit sets, per-card first, legacy last]
+    for suffix, _label, bank, _markers in CARDS:
+        if suffix in card_digits:
+            bank_digits.setdefault(bank, []).append(card_digits[suffix])
     last_digits = {}
     for bank in BANKS:
-        for key in (f"CARD_LAST6_{bank.upper()}", f"CARD_LAST4_{bank.upper()}"):
-            val = re.sub(r"\D", "", env.get(key) or "")
-            if val:
-                last_digits[bank] = val
-                break
-    return {"name": name, "dob": dob, "last_digits": last_digits}
+        legacy = digits_for(bank.upper())
+        if legacy and legacy not in bank_digits.get(bank, []):
+            bank_digits.setdefault(bank, []).append(legacy)
+        if bank_digits.get(bank):
+            last_digits[bank] = bank_digits[bank][0]
+    return {"name": name, "dob": dob, "last_digits": last_digits,
+            "card_digits": card_digits, "bank_digits": bank_digits}
+
+
+def _digit_sets(bank, identity, card=None):
+    """Ordered digit sets to try: detected card, sibling cards, legacy."""
+    if not identity:
+        return [""]
+    card_digits = identity.get("card_digits", {})
+    ordered = []
+    if card and card_digits.get(card):
+        ordered.append(card_digits[card])
+    for val in identity.get("bank_digits", {}).get(bank, []):
+        if val not in ordered:
+            ordered.append(val)
+    legacy = identity.get("last_digits", {}).get(bank, "")
+    if legacy and legacy not in ordered:
+        ordered.append(legacy)
+    return ordered or [""]
 
 
 def _name_parts(name):
@@ -376,20 +512,40 @@ def _dob_formats(dob):
     }
 
 
-def candidate_passwords(bank, identity, hint=None):
+def candidate_passwords(bank, identity, hint=None, card=None, subject=None,
+                        filename=None):
     """Ordered, de-duplicated password candidates derived from name+DOB.
 
     Bank-known formats first (and email-hint format before those), then a
-    bounded generic combination set. Candidates are secrets: never log them.
+    bounded generic combination set. When the card is known (detected from
+    subject/filename) its digits are tried first; otherwise every card of
+    that bank contributes its digits (bounded). Candidates are secrets:
+    never log them.
     """
     if not identity:
         return []
+    if card is None:
+        card = detect_card(f"{subject or ''} {filename or ''}", bank)
     first, last, compact = _name_parts(identity["name"])
     d = _dob_formats(identity["dob"])
-    digits = identity["last_digits"].get(bank, "")
-    last4, last6 = digits[-4:], digits[-6:]
     f4u, f4l = first[:4].upper(), first[:4].lower()
     l4u, l4l = last[:4].upper(), last[:4].lower()
+    ordered_all = []
+    for digits in _digit_sets(bank, identity, card):
+        ordered_all += _candidates_for_digits(
+            bank, identity, hint, digits, first, last, compact, d,
+            f4u, f4l, l4u, l4l)
+    seen, out = set(), []
+    for cand in ordered_all:
+        if cand and cand not in seen:
+            seen.add(cand)
+            out.append(cand)
+    return out[:72]
+
+
+def _candidates_for_digits(bank, identity, hint, digits, first, last,
+                           compact, d, f4u, f4l, l4u, l4l):
+    last4, last6 = digits[-4:], digits[-6:]
 
     known = {
         # HDFC: first 4 letters of name (upper) + DDMM of DOB
@@ -405,6 +561,7 @@ def candidate_passwords(bank, identity, hint=None):
         "rbl": [f4u + d["DDMM"], d["DDMMYYYY"] + last4],
         "indusind": [d["DDMMYYYY"] + last4, f4u + d["DDMM"]],
         "sc": [d["DDMMYYYY"] + last4, f4u + d["DDMM"]],
+        "federal": [f4u + d["DDMM"], d["DDMMYYYY"]],
     }
     generic = [
         f4u + d["DDMM"], f4l + d["DDMM"], l4u + d["DDMM"], l4l + d["DDMM"],
@@ -418,16 +575,11 @@ def candidate_passwords(bank, identity, hint=None):
         first.capitalize() + d["DDMM"],
         f4u + d["DDMMM"], d["DDMMM"] + f4u,
     ]
-    ordered = hint_candidates(hint, identity, bank) + known.get(bank, []) + generic
-    seen, out = set(), []
-    for cand in ordered:
-        if cand and cand not in seen:
-            seen.add(cand)
-            out.append(cand)
-    return out[:48]
+    return hint_candidates(hint, identity, bank, digits=digits) + \
+        known.get(bank, []) + generic
 
 
-def hint_candidates(hint, identity, bank):
+def hint_candidates(hint, identity, bank, digits=None):
     """Parse a password-format hint from the statement email body.
 
     Recognises common phrasings, e.g. "first four letters of your name in
@@ -442,7 +594,8 @@ def hint_candidates(hint, identity, bank):
         return []
     first, last, _ = _name_parts(identity["name"])
     d = _dob_formats(identity["dob"])
-    digits = identity["last_digits"].get(bank, "")
+    if digits is None:
+        digits = identity["last_digits"].get(bank, "")
     last4, last6 = digits[-4:], digits[-6:]
 
     name_bit = ""
@@ -559,8 +712,8 @@ def unlock_all(banks, manifest, dry_run=False):
     UNLOCKED_DIR.mkdir(parents=True, exist_ok=True)
 
     identity = identity_from_env()
-    hints = {v.get("file"): v.get("hint", "")
-             for v in (manifest or {}).get("files", {}).values()}
+    meta = {v.get("file"): v
+            for v in (manifest or {}).get("files", {}).values()}
     warned_identity = False
     for src in sorted(LOCKED_DIR.glob("*.pdf")):
         bank = bank_for_filename(src.name)
@@ -570,8 +723,11 @@ def unlock_all(banks, manifest, dry_run=False):
         if dest.exists():
             stats["skipped"] += 1
             continue
-        explicit = os.environ.get(BANKS[bank]["env"], "").strip() if bank else ""
-        derived = candidate_passwords(bank, identity, hints.get(src.name)) if bank else []
+        explicit = clean_env_value(os.environ.get(BANKS[bank]["env"])) if bank else ""
+        entry = meta.get(src.name, {})
+        derived = candidate_passwords(
+            bank, identity, entry.get("hint", ""), card=entry.get("card"),
+            subject=entry.get("subject", ""), filename=src.name) if bank else []
         candidates = ([explicit] if explicit else []) + \
             [c for c in derived if c != explicit]
         if dry_run:
@@ -604,54 +760,107 @@ def unlock_all(banks, manifest, dry_run=False):
 
 
 
-def run_setup(env_path=None):
-    """Interactive first-run setup: write identity/secrets to local .env.
+def _mask_email(value):
+    local, _, domain = value.partition("@")
+    return f"{local[:1]}***@{domain}" if domain else "***"
 
-    Secrets are read with getpass (never echoed), written with 0600
-    permissions, and never printed back. Existing .env values are kept
-    unless replaced here; blank answers keep/skip.
+
+def run_setup(env_path=None, input_fn=input, getpass_fn=None, max_attempts=3):
+    """Interactive setup: validated, masked confirmations, per-card digits.
+
+    Required fields (name, DOB, Gmail address, app password) must be
+    non-empty: empty/placeholder existing values are treated as unset and
+    re-prompted; after max_attempts blank answers setup aborts WITHOUT
+    writing, instead of silently saving empties. Card last-6 prompts are
+    per card (two IDFC cards get separate prompts) and skippable.
+    Secrets use getpass, are never printed, .env is written 0600.
+    Returns the updates dict.
     """
+    getpass_fn = getpass_fn or getpass.getpass
     env_path = Path(env_path) if env_path else ROOT / ".env"
-    existing = {}
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                k, v = line.split("=", 1)
-                existing[k.strip()] = v.strip()
+    existing = parse_env_text(env_path.read_text(encoding="utf-8-sig")) if env_path.exists() else {}
     print("SpendLens setup — values go only into your local .env (never printed).")
-    print("Press Enter to keep an existing value / skip.")
+    print("Required fields cannot be blank. Card digits: Enter skips a card.")
     updates = {}
-    name = input("Name as on card (e.g. GALAXY KADIYALA): ").strip()
-    if name:
-        updates["STATEMENT_NAME"] = name
-    dob = getpass.getpass("Date of birth YYYY-MM-DD (hidden): ").strip()
-    if dob:
+
+    def ask_required(key, prompt, hidden, validate, describe):
+        current = existing.get(key, "")
+        if current:
+            print(f"  {key}: already saved ({describe(current)}). "
+                  "Enter keeps it, or type a new value.")
+        else:
+            if key in existing:
+                print(f"  {key}: found empty in .env — needs a value.")
+        for _ in range(max_attempts):
+            raw = (getpass_fn(prompt) if hidden else input_fn(prompt)).strip()
+            if not raw and current:
+                print(f"  ✓ {key} kept ({describe(current)})")
+                return
+            value, error = validate(raw)
+            if value:
+                updates[key] = value
+                print(f"  ✓ {key} saved ({describe(value)})")
+                return
+            print(f"  ✗ {error} Try again.")
+        raise SystemExit(
+            f"✗ Setup aborted: {key} is required and was left blank. "
+            "Nothing was written. Re-run: python fetch_statements.py --setup")
+
+    def v_name(raw):
+        return (raw, "") if len(raw) >= 3 else ("", "Name looks empty.")
+    def v_dob(raw):
         try:
-            datetime.strptime(dob, "%Y-%m-%d")
-            updates["STATEMENT_DOB"] = dob
+            datetime.strptime(raw, "%Y-%m-%d")
+            return raw, ""
         except ValueError:
-            print("⚠  DOB not YYYY-MM-DD — skipped.")
-    for bank in sorted(BANKS):
-        last6 = getpass.getpass(
-            f"{bank.upper()} card last 6 digits (hidden, Enter to skip): ").strip()
-        digits = re.sub(r"\D", "", last6)
-        if digits:
-            updates[f"CARD_LAST6_{bank.upper()}"] = digits[-6:]
-    gmail = input("Gmail address (Enter to skip): ").strip()
-    if gmail:
-        updates["GMAIL_ADDRESS"] = gmail
-    app_pw = getpass.getpass("Gmail app password (hidden, Enter to skip): ").strip()
-    if app_pw:
-        updates["GMAIL_APP_PASSWORD"] = app_pw.replace(" ", "")
-    existing.update(updates)
-    lines = [f"{k}={v}" for k, v in sorted(existing.items())]
+            return "", "DOB must be YYYY-MM-DD."
+    def v_gmail(raw):
+        return (raw, "") if re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", raw) \
+            else ("", "That does not look like an email address.")
+    def v_app_pw(raw):
+        value = raw.replace(" ", "")
+        return (value, "") if len(value) >= 8 else \
+            ("", "App password looks empty/too short (it is 16 characters).")
+
+    ask_required("STATEMENT_NAME", "Name as on card (e.g. GALAXY KADIYALA): ",
+                 False, v_name, lambda v: f"{len(v)} chars")
+    ask_required("STATEMENT_DOB", "Date of birth YYYY-MM-DD (hidden): ",
+                 True, v_dob, lambda v: "hidden")
+    ask_required("GMAIL_ADDRESS", "Gmail address: ",
+                 False, v_gmail, _mask_email)
+    ask_required("GMAIL_APP_PASSWORD", "Gmail app password (hidden): ",
+                 True, v_app_pw, lambda v: f"{len(v)} chars")
+
+    print("Card last 6 digits, per card (Enter skips; only needed where a "
+          "bank uses card digits, e.g. HSBC):")
+    for suffix, label, _bank, _markers in CARDS:
+        key = f"CARD_LAST6_{suffix}"
+        current = re.sub(r"\D", "", existing.get(key, ""))
+        keep = f" [saved …{current[-2:]}; Enter keeps]" if current else ""
+        for _ in range(max_attempts):
+            raw = getpass_fn(f"  {label} last 6 digits (hidden){keep}: ").strip()
+            if not raw:
+                break
+            digits = re.sub(r"\D", "", raw)
+            if 4 <= len(digits) <= 6:
+                updates[key] = digits
+                print(f"  ✓ {label} saved (…{digits[-2:]})")
+                break
+            print("  ✗ Enter 4-6 digits, or Enter to skip.")
+        else:
+            print(f"  ⚠ {label} skipped (invalid digits).")
+
+    merged = {k: v for k, v in existing.items() if v}
+    merged.update(updates)
+    lines = [f"{k}={v}" for k, v in sorted(merged.items())]
     env_path.write_text("\n".join(lines) + "\n")
     try:
         os.chmod(env_path, 0o600)
     except OSError:
         pass
     print(f"✓ Saved {len(updates)} value(s) to {env_path} (permissions 0600). "
-          "Derived passwords will be formed locally at unlock time.")
+          "Next: python fetch_statements.py --dry-run")
+    return updates
 
 
 # --------------------------------------------------------------------------- #

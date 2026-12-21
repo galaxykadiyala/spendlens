@@ -9,6 +9,7 @@ import {
   Card, PageHeader, Loading, EmptyState, ErrorState, thClass, tdClass, rowClass,
 } from '../components/Common'
 import { TooltipBox } from '../components/Charts'
+import WhichCard from '../components/WhichCard'
 
 /** Rates arrive as numbers like 1.5; show at most two decimals, no trailing zeros. */
 function formatRate(n) {
@@ -70,7 +71,8 @@ export default function Rewards() {
     return (
       <>
         <PageHeader title="Rewards" />
-        <EmptyState message="No rewards data yet. Rewards are extracted automatically when you re-parse your statements." />
+        <WhichCard className="mb-6" />
+        <EmptyState message="No statement rewards data yet. Rewards are extracted automatically when you re-parse your statements; configure card rates on the Cards page to use the picker above." />
       </>
     )
   }
@@ -84,6 +86,8 @@ export default function Rewards() {
         title="Rewards"
         subtitle={`${plural(cards.length, 'card')} · ${plural(summary.length, 'statement month')} tracked`}
       />
+
+      <WhichCard className="mb-6" />
 
       {/* Section 1 — Points Overview */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

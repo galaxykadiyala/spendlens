@@ -97,6 +97,26 @@ CREATE TABLE IF NOT EXISTS transaction_points (
     description TEXT,
     amount REAL
 );
+CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    credit_limit REAL,
+    annual_fee REAL,
+    fee_waiver_threshold REAL,
+    fee_waiver_period_months INTEGER DEFAULT 12,
+    points_balance INTEGER,
+    points_expiry TEXT,
+    archived INTEGER DEFAULT 0,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS card_reward_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id INTEGER NOT NULL REFERENCES cards(id),
+    category TEXT NOT NULL DEFAULT '',
+    rate_per_100 REAL NOT NULL DEFAULT 0,
+    UNIQUE(card_id, category)
+);
 CREATE INDEX IF NOT EXISTS idx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_card ON transactions(card);
 CREATE INDEX IF NOT EXISTS idx_category ON transactions(category);
@@ -391,6 +411,7 @@ def init_db():
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_txn_type ON transactions(txn_type)"
         )
+        _seed_cards(conn)
         # Seed default monthly income only if not already set.
         cur = conn.execute("SELECT value FROM settings WHERE key = 'monthly_income'")
         if cur.fetchone() is None:
@@ -1071,3 +1092,388 @@ def get_due_soon(limit=5, today=None, overdue_days=30):
             row["days_until"] = None
         out.append(row)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Cards (first-class entities: limits, fees, waiver, points, reward rates)
+# --------------------------------------------------------------------------- #
+# A card row is keyed by the same `name` string transactions/reward_points
+# already carry in their `card` column, so no foreign-key migration of
+# historical rows is needed. Deleting a card archives the entity (the row is
+# kept, hidden from listings) so startup seeding from distinct transaction
+# cards does not immediately resurrect it; re-creating the same name restores
+# it with its previously configured values unless new ones are supplied.
+
+CARD_FIELDS = (
+    "name", "credit_limit", "annual_fee", "fee_waiver_threshold",
+    "fee_waiver_period_months", "points_balance", "points_expiry",
+)
+
+POINTS_EXPIRY_WARNING_DAYS = 60
+
+
+def _seed_cards(conn):
+    """Create a bare card entity for every distinct card name seen in
+    transactions or reward summaries. Existing (incl. archived) rows win."""
+    if not _table_exists(conn, "cards"):
+        return 0
+    now = datetime.now().isoformat(timespec="seconds")
+    before = conn.total_changes
+    for table in ("transactions", "reward_points"):
+        if _table_exists(conn, table):
+            conn.execute(
+                f"INSERT OR IGNORE INTO cards (name, created_at, updated_at) "
+                f"SELECT DISTINCT trim(card), ?, ? FROM {table} "
+                f"WHERE card IS NOT NULL AND trim(card) != ''",
+                (now, now),
+            )
+    return conn.total_changes - before
+
+
+def seed_cards_from_transactions():
+    """Public wrapper around _seed_cards. Returns rows created."""
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        created = _seed_cards(conn)
+        conn.commit()
+        return created
+    finally:
+        conn.close()
+
+
+def _subtract_months(day, months):
+    """`day` minus `months` calendar months (clamped to month end)."""
+    total = (day.year * 12 + day.month - 1) - int(months)
+    year, month = divmod(total, 12)
+    month += 1
+    # Last day of the target month.
+    if month == 12:
+        next_first = date(year + 1, 1, 1)
+    else:
+        next_first = date(year, month + 1, 1)
+    last_day = (next_first - timedelta(days=1)).day
+    return date(year, month, min(day.day, last_day))
+
+
+def _card_rates(conn, card_id):
+    rows = conn.execute(
+        "SELECT category, rate_per_100 FROM card_reward_rates WHERE card_id = ? "
+        "ORDER BY category", (card_id,),
+    ).fetchall()
+    return {r["category"]: float(r["rate_per_100"]) for r in rows}
+
+
+def _enrich_card(conn, row, today):
+    """Attach spend, waiver progress, points and rate detail to a card row."""
+    card = dict(row)
+    name = card["name"]
+    # Net spend: debits minus refund/cashback/reversal credits; fees,
+    # interest and payments are not purchase spend.
+    agg = conn.execute(
+        "SELECT COALESCE(SUM(CASE "
+        "WHEN COALESCE(txn_type, 'debit') = 'debit' THEN amount "
+        "WHEN txn_type IN ('refund', 'cashback', 'reversal') THEN -amount "
+        "ELSE 0 END), 0) AS total, COUNT(*) AS n "
+        "FROM transactions WHERE card = ? AND excluded = 0",
+        (name,),
+    ).fetchone()
+    card["total_spend"] = round(float(agg["total"] or 0), 2)
+    card["transaction_count"] = int(agg["n"] or 0)
+    card["categories"] = [
+        {"category": r["category"] or "Miscellaneous",
+         "total": round(float(r["total"] or 0), 2)}
+        for r in conn.execute(
+            "SELECT category, SUM(CASE "
+            "WHEN COALESCE(txn_type, 'debit') = 'debit' THEN amount "
+            "WHEN txn_type IN ('refund', 'cashback', 'reversal') "
+            "THEN -amount ELSE 0 END) AS total FROM transactions "
+            "WHERE card = ? AND excluded = 0 GROUP BY category "
+            "ORDER BY total DESC", (name,),
+        ).fetchall()
+    ]
+
+    # Points: the manually configured balance wins; otherwise fall back to
+    # the latest statement closing balance from reward_points.
+    if card.get("points_balance") is not None:
+        card["points_balance_source"] = "configured"
+    else:
+        latest = conn.execute(
+            "SELECT closing_balance FROM reward_points WHERE card = ? "
+            "ORDER BY statement_month DESC LIMIT 1", (name,),
+        ).fetchone()
+        card["points_balance"] = int(latest["closing_balance"]) if latest else None
+        card["points_balance_source"] = "statement" if latest else None
+
+    expiry = card.get("points_expiry")
+    days = None
+    if expiry:
+        try:
+            days = (date.fromisoformat(str(expiry)[:10]) - today).days
+        except ValueError:
+            days = None
+    card["points_expiry_days"] = days
+    card["points_expiry_warning"] = bool(
+        days is not None and days <= POINTS_EXPIRY_WARNING_DAYS
+        and (card["points_balance"] or 0) > 0
+    )
+    card["points_expired"] = bool(days is not None and days < 0)
+
+    # Fee-waiver progress from trailing purchase spend (credits excluded).
+    period = int(card.get("fee_waiver_period_months") or 12)
+    window_start = _subtract_months(today, period)
+    trailing = conn.execute(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM transactions "
+        "WHERE card = ? AND excluded = 0 AND COALESCE(is_credit, 0) = 0 "
+        "AND date > ? AND date <= ?",
+        (name, window_start.isoformat(), today.isoformat()),
+    ).fetchone()
+    trailing_spend = round(float(trailing["total"] or 0), 2)
+    threshold = card.get("fee_waiver_threshold")
+    if threshold:
+        remaining = round(max(float(threshold) - trailing_spend, 0.0), 2)
+        waiver = {
+            "threshold": float(threshold),
+            "period_months": period,
+            "window_start": window_start.isoformat(),
+            "trailing_spend": trailing_spend,
+            "remaining": remaining,
+            "pct": round(min(trailing_spend / float(threshold) * 100, 100.0), 1),
+            "met": trailing_spend >= float(threshold),
+        }
+    else:
+        waiver = None
+    card["trailing_spend"] = trailing_spend
+    card["fee_waiver"] = waiver
+
+    rates = _card_rates(conn, card["id"])
+    card["reward_rates"] = [
+        {"category": cat, "rate_per_100": rate}
+        for cat, rate in sorted(rates.items())
+    ]
+    card["base_rate_per_100"] = rates.get("")
+    return card
+
+
+def list_cards(today=None, include_archived=False):
+    """All card entities enriched with spend/waiver/points, biggest spend first.
+
+    Seeds entities from distinct transaction cards first, so a card that only
+    exists as a string on transactions still shows up (and is editable).
+    """
+    today = today or date.today()
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        _seed_cards(conn)
+        conn.commit()
+        sql = "SELECT * FROM cards"
+        if not include_archived:
+            sql += " WHERE COALESCE(archived, 0) = 0"
+        rows = conn.execute(sql).fetchall()
+        cards = [_enrich_card(conn, r, today) for r in rows]
+        cards.sort(key=lambda c: (-c["total_spend"], c["name"].lower()))
+        return cards
+    finally:
+        conn.close()
+
+
+def get_card(card_id, today=None):
+    today = today or date.today()
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        return _enrich_card(conn, row, today) if row else None
+    finally:
+        conn.close()
+
+
+def _apply_card_fields(conn, card_id, data):
+    """Update whitelisted fields present in `data`; replace rates if given."""
+    updates = {k: data[k] for k in CARD_FIELDS if k in data}
+    if updates:
+        assignments = ", ".join(f"{k} = ?" for k in updates)
+        conn.execute(
+            f"UPDATE cards SET {assignments}, updated_at = ? WHERE id = ?",
+            (*updates.values(),
+             datetime.now().isoformat(timespec="seconds"), card_id),
+        )
+    if data.get("reward_rates") is not None:
+        conn.execute("DELETE FROM card_reward_rates WHERE card_id = ?", (card_id,))
+        for entry in data["reward_rates"]:
+            category = str(entry.get("category") or "").strip()
+            conn.execute(
+                "INSERT INTO card_reward_rates (card_id, category, rate_per_100) "
+                "VALUES (?, ?, ?) ON CONFLICT(card_id, category) "
+                "DO UPDATE SET rate_per_100 = excluded.rate_per_100",
+                (card_id, category, float(entry.get("rate_per_100") or 0)),
+            )
+
+
+def create_card(data):
+    """Create (or restore an archived) card. Raises ValueError on a live
+    duplicate name. Returns the enriched card."""
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise ValueError("name is required")
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        existing = conn.execute(
+            "SELECT * FROM cards WHERE lower(name) = lower(?)", (name,)
+        ).fetchone()
+        now = datetime.now().isoformat(timespec="seconds")
+        if existing and not existing["archived"]:
+            raise ValueError(f"a card named {existing['name']!r} already exists")
+        if existing:
+            card_id = existing["id"]
+            conn.execute(
+                "UPDATE cards SET archived = 0, updated_at = ? WHERE id = ?",
+                (now, card_id),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO cards (name, created_at, updated_at) VALUES (?, ?, ?)",
+                (name, now, now),
+            )
+            card_id = cur.lastrowid
+        payload = dict(data)
+        payload["name"] = name
+        _apply_card_fields(conn, card_id, payload)
+        conn.commit()
+    finally:
+        conn.close()
+    return get_card(card_id)
+
+
+def update_card(card_id, data):
+    """Partial update. Renaming also renames the card string on transactions,
+    reward summaries and statements so history follows the entity.
+    Returns the enriched card, or None if not found. Raises ValueError on a
+    name clash with another card."""
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if row is None:
+            return None
+        new_name = str(data["name"]).strip() if data.get("name") else None
+        if new_name and new_name.lower() != row["name"].lower():
+            clash = conn.execute(
+                "SELECT id FROM cards WHERE lower(name) = lower(?) AND id != ?",
+                (new_name, card_id),
+            ).fetchone()
+            if clash:
+                raise ValueError(f"a card named {new_name!r} already exists")
+            for table in ("transactions", "reward_points", "statements"):
+                if _table_exists(conn, table):
+                    conn.execute(
+                        f"UPDATE {table} SET card = ? WHERE card = ?",
+                        (new_name, row["name"]),
+                    )
+        payload = dict(data)
+        if new_name:
+            payload["name"] = new_name
+        _apply_card_fields(conn, card_id, payload)
+        conn.commit()
+    finally:
+        conn.close()
+    return get_card(card_id)
+
+
+def delete_card(card_id):
+    """Archive a card entity (transactions/rewards are untouched).
+    Returns True if a live card was archived."""
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)
+        cur = conn.execute(
+            "UPDATE cards SET archived = 1, updated_at = ? "
+            "WHERE id = ? AND COALESCE(archived, 0) = 0",
+            (datetime.now().isoformat(timespec="seconds"), card_id),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def observed_rate_per_100(conn, card_name):
+    """Historical points-per-₹100 from reward summaries, or None."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(earned), 0) AS earned FROM reward_points "
+        "WHERE card = ?", (card_name,),
+    ).fetchone()
+    earned = float(row["earned"] or 0) if row else 0
+    if not earned:
+        return None
+    spend_row = conn.execute(
+        "SELECT COALESCE(SUM(amount), 0) AS total FROM transactions "
+        "WHERE card = ? AND excluded = 0", (card_name,),
+    ).fetchone()
+    spend = float(spend_row["total"] or 0)
+    return round(earned / spend * 100, 3) if spend > 0 else None
+
+
+def recommend_card(amount, category=None, today=None):
+    """Rank cards for a hypothetical purchase ("which card should I use?").
+
+    Rate precedence per card: configured category rate → configured base
+    rate → observed historical rate (reward_points earned / spend) → 0.
+    Estimated points = amount / 100 × rate_per_100. Ties break toward the
+    card closest to its fee-waiver threshold (spend there is worth more),
+    then by name for determinism.
+    """
+    amount = float(amount or 0)
+    category = str(category or "").strip()
+    cards = list_cards(today=today)
+    conn = connect()
+    try:
+        ranked = []
+        for card in cards:
+            rates = {r["category"]: r["rate_per_100"] for r in card["reward_rates"]}
+            if category and category in rates:
+                rate, source = rates[category], "configured_category"
+            elif "" in rates:
+                rate, source = rates[""], "configured_base"
+            else:
+                observed = observed_rate_per_100(conn, card["name"])
+                if observed is not None:
+                    rate, source = observed, "observed"
+                else:
+                    rate, source = 0.0, "none"
+            waiver = card.get("fee_waiver") or {}
+            ranked.append({
+                "card_id": card["id"],
+                "card": card["name"],
+                "rate_per_100": round(float(rate), 3),
+                "rate_source": source,
+                "estimated_points": round(amount / 100.0 * float(rate), 2),
+                "fee_waiver_remaining": waiver.get("remaining"),
+                "fee_waiver_met": waiver.get("met"),
+                "points_balance": card.get("points_balance"),
+                "points_expiry": card.get("points_expiry"),
+                "points_expiry_warning": card.get("points_expiry_warning", False),
+            })
+    finally:
+        conn.close()
+    ranked.sort(key=lambda r: (
+        -r["estimated_points"],
+        r["fee_waiver_remaining"] if r["fee_waiver_remaining"] is not None
+        else float("inf"),
+        r["card"].lower(),
+    ))
+    for i, entry in enumerate(ranked):
+        entry["rank"] = i + 1
+        entry["recommended"] = i == 0 and entry["estimated_points"] > 0
+    return {
+        "amount": amount,
+        "category": category or None,
+        "recommendations": ranked,
+        "best_card": ranked[0]["card"] if ranked and ranked[0]["recommended"] else None,
+    }

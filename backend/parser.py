@@ -66,7 +66,12 @@ DETECTION = {
     # HDFC markers, which also appear in these files.
     "HDFC Year End":     ["YEAR END STATEMENT"],
     "HDFC Diners Black": ["DINERS BLACK CREDIT CARD", "DINERS BLACK"],
-    "HDFC Swiggy":       ["SWIGGY HDFC BANK CREDIT CARD"],
+    # Includes the BLCK variant branding; both map to the same card label so
+    # history stays continuous across a card reissue/upgrade.
+    "HDFC Swiggy":       ["SWIGGY HDFC BANK CREDIT CARD",
+                          "SWIGGY BLCK HDFC BANK CREDIT CARD",
+                          "SWIGGY BLCK CREDIT CARD", "SWIGGY BLCK",
+                          "BLCK HDFC BANK CREDIT CARD"],
     "HSBC Live+":        ["HSBC LIVE+ CREDIT CARD", "HSBC LIVE+"],
     # IDFC Select is checked before Power+ so its specific marker wins; Power+
     # carries the generic IDFC markers and acts as the default IDFC card.
@@ -1356,17 +1361,22 @@ def _is_noise_desc(desc):
 # --------------------------------------------------------------------------- #
 # Detection + dispatch
 # --------------------------------------------------------------------------- #
+def detect_card_from_text(text):
+    """Detect the card from statement header text. Returns "" if unrecognized."""
+    text_upper = (text or "").upper()
+    for card_name, markers in DETECTION.items():
+        if any(m in text_upper for m in markers):
+            return card_name
+    return ""
+
+
 def detect_bank(pdf_path):
     """Detect the card from the first 3 pages. Returns "" if unrecognized."""
     text = ""
     with pdfplumber.open(pdf_path) as pdf:
         for page in pdf.pages[:3]:  # check first 3 pages
             text += (page.extract_text() or "")
-    text_upper = text.upper()
-    for card_name, markers in DETECTION.items():
-        if any(m in text_upper for m in markers):
-            return card_name
-    return ""
+    return detect_card_from_text(text)
 
 
 def detect_and_parse(pdf_path):

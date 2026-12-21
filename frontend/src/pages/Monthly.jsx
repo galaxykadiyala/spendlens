@@ -8,6 +8,7 @@ import {
   selectClass, thClass, tdClass, rowClass,
 } from '../components/Common'
 import { StackedAreaChart } from '../components/Charts'
+import { SectionHeader, Stagger } from '../components/ui'
 
 export default function Monthly() {
   const [rows, setRows] = useState([])
@@ -92,9 +93,13 @@ export default function Monthly() {
     <>
       <PageHeader
         title="Monthly Trends"
-        subtitle={`${plural(chartData.length, 'month')} · ${formatRupee(rangeTotal)} net total (refunds netted) · click a month to expand it`}
+        meta={[
+          <span key="months">{plural(chartData.length, 'month')}</span>,
+          <span key="total"><strong>{formatRupee(rangeTotal)}</strong> net total</span>,
+          <span key="hint">click a month to expand it</span>,
+        ]}
       >
-        <label htmlFor="monthly-from" className="font-data text-xs text-muted">From</label>
+        <label htmlFor="monthly-from" className="text-[13px] font-medium text-muted">From</label>
         <select
           id="monthly-from"
           value={startMonth}
@@ -103,7 +108,7 @@ export default function Monthly() {
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
-        <label htmlFor="monthly-to" className="font-data text-xs text-muted">To</label>
+        <label htmlFor="monthly-to" className="text-[13px] font-medium text-muted">To</label>
         <select
           id="monthly-to"
           value={endMonth}
@@ -116,7 +121,7 @@ export default function Monthly() {
 
       <Card
         title="Spend by Category"
-        subtitle="Stacked areas are categories; the amber line is each month’s total. Every month in range is labelled."
+        subtitle="Stacked areas are categories; the accent line is each month’s total. Every month in range is labelled."
       >
         <StackedAreaChart
           data={chartData}
@@ -126,6 +131,80 @@ export default function Monthly() {
         />
         <RoundingNote className="mt-2" />
       </Card>
+
+      {/* Category x month heatmap: intensity = share of the hottest cell. */}
+      <SectionHeader
+        title="Category heatmap"
+        subtitle="Darker cells mean heavier spend for that category in that month. Click a cell to expand the month."
+      />
+      <section className="surface overflow-x-auto rounded-[22px] border border-border/70 p-4">
+        {(() => {
+          const topCats = [...categories]
+            .map((cat) => ({
+              cat,
+              total: chartData.reduce((acc, d) => acc + (d[cat] || 0), 0),
+            }))
+            .filter((c) => c.total > 0)
+            .sort((a, b) => b.total - a.total)
+            .slice(0, 8)
+          const hottest = Math.max(
+            1,
+            ...topCats.flatMap(({ cat }) => chartData.map((d) => d[cat] || 0))
+          )
+          return (
+            <table className="w-full min-w-[640px] border-separate" style={{ borderSpacing: 3 }}>
+              <caption className="sr-only">Spend heatmap by category and month</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="px-2 text-left text-[12.5px] font-semibold text-faint">Category</th>
+                  {chartData.map((d) => (
+                    <th key={d.month} scope="col" className="px-1 text-center text-[12px] font-semibold text-faint">
+                      {formatMonthShort(d.month)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {topCats.map(({ cat }, ri) => (
+                  <tr key={cat}>
+                    <th scope="row" className="max-w-[150px] truncate px-2 text-left text-[13px] font-semibold text-text">
+                      <span
+                        aria-hidden="true"
+                        className="mr-2 inline-block h-2.5 w-2.5 rounded-full align-middle"
+                        style={{ background: colorFor(cat, ri) }}
+                      />
+                      {cat}
+                    </th>
+                    {chartData.map((d) => {
+                      const value = d[cat] || 0
+                      const intensity = value / hottest
+                      return (
+                        <td key={d.month} className="p-0">
+                          <button
+                            type="button"
+                            onClick={() => loadMonth(d.month)}
+                            aria-label={`${cat}, ${formatMonth(d.month)}: ${formatRupee(value)}`}
+                            title={`${cat} · ${formatMonth(d.month)} · ${formatRupee(value)}`}
+                            className="font-data block h-10 w-full min-w-[64px] rounded-[10px] px-1 text-[11.5px] font-semibold transition-transform hover:scale-[1.04]"
+                            style={{
+                              background: value
+                                ? `color-mix(in srgb, ${colorFor(cat, ri)} ${Math.round(14 + intensity * 76)}%, rgb(var(--c-card)))`
+                                : 'rgb(var(--c-surface))',
+                              color: intensity > 0.55 ? 'rgb(var(--c-on-accent))' : 'rgb(var(--c-muted))',
+                            }}
+                          >
+                            {value ? formatRupee(value).replace('₹', '₹') : '—'}
+                          </button>
+                        </td>
+                      )
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        })()}
+      </section>
 
       {selectedMonth && (
         <Card

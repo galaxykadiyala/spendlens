@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, formatRupee, formatCount, colorFor, plural, sumRounded } from '../api'
+import { api, formatRupee, formatCount, formatDate, colorFor, plural, sumRounded } from '../api'
 import {
-  Card, PageHeader, Loading, EmptyState, ErrorState, CategoryBadge,
-  thClass, tdClass, rowClass,
+  PageHeader, Loading, EmptyState, ErrorState, CategoryBadge, RoundingNote,
 } from '../components/Common'
+import { Avatar, Stagger } from '../components/ui'
 
 export default function Merchants() {
   const [merchants, setMerchants] = useState([])
@@ -26,61 +26,57 @@ export default function Merchants() {
   if (!merchants.length) return (<><PageHeader title="Top Merchants" /><EmptyState /></>)
 
   const listedTotal = sumRounded(merchants.map((m) => m.total))
+  const topTotal = Math.max(1, ...merchants.map((m) => m.total))
 
   return (
     <>
       <PageHeader
         title="Top Merchants"
-        subtitle={`Top ${plural(merchants.length, 'merchant')} by net spend · ${formatRupee(listedTotal)} combined`}
+        meta={[
+          <span key="count">top {plural(merchants.length, 'merchant')}</span>,
+          <span key="total"><strong>{formatRupee(listedTotal)}</strong> combined net</span>,
+        ]}
       />
-      <Card>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[680px] border-collapse">
-            <caption className="sr-only">Merchants ranked by total spend</caption>
-            <thead>
-              <tr className="border-b border-border">
-                <th scope="col" className={`${thClass} text-left`}>#</th>
-                <th scope="col" className={`${thClass} text-left`}>Merchant</th>
-                <th scope="col" className={`${thClass} text-left`}>Category</th>
-                <th scope="col" className={`${thClass} text-right`}>Net</th>
-                <th scope="col" className={`${thClass} text-right`}>Refunds</th>
-                <th scope="col" className={`${thClass} text-right`}>Txns</th>
-                <th scope="col" className={`${thClass} text-right`}>Last Seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {merchants.map((m, i) => (
-                <tr key={m.merchant} className={rowClass}>
-                  <td className={`${tdClass} text-faint`}>{i + 1}</td>
-                  <td className={`${tdClass} font-sora text-text`}>{m.merchant}</td>
-                  <td className={`${tdClass}`}>
-                    <CategoryBadge category={m.category} color={colorFor(m.category)} />
-                  </td>
-                  <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
-                    {formatRupee(m.total)}
-                  </td>
-                  <td className={`${tdClass} whitespace-nowrap text-right ${m.refunds > 0 ? 'text-green' : 'text-faint'}`}>
-                    {m.refunds > 0 ? `−${formatRupee(m.refunds)}` : '—'}
-                  </td>
-                  <td className={`${tdClass} text-right text-muted`}>{formatCount(m.count)}</td>
-                  <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>{m.last_seen}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr className="border-t border-border">
-                <td colSpan={3} className={`${tdClass} font-sora text-muted`}>
-                  Combined ({plural(merchants.length, 'merchant')})
-                </td>
-                <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
-                  {formatRupee(listedTotal)}
-                </td>
-                <td colSpan={3} />
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </Card>
+      <section className="surface overflow-hidden rounded-[22px] border border-border/70" aria-label="Merchants ranked by net spend">
+        {merchants.map((m, i) => (
+          <Stagger key={m.merchant} index={i}>
+            <div className="flex items-center gap-3.5 border-b border-border/50 px-4 py-3.5 transition-colors last:border-0 hover:bg-surface/60 sm:px-5">
+              <span className="font-data w-6 shrink-0 text-center text-sm font-bold text-faint">
+                {i + 1}
+              </span>
+              <Avatar name={m.merchant} size={44} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[15px] font-semibold tracking-tight text-text">{m.merchant}</p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-faint">
+                  <CategoryBadge category={m.category} color={colorFor(m.category)} />
+                  <span>{plural(m.count, 'transaction')}</span>
+                  {m.last_seen && <span>last {formatDate(m.last_seen)}</span>}
+                  {m.refunds > 0 && <span className="font-medium text-green">refunds −{formatRupee(m.refunds)}</span>}
+                </p>
+                <div
+                  aria-hidden="true"
+                  className="mt-2 h-1.5 max-w-md overflow-hidden rounded-full bg-surface-2"
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-700"
+                    style={{
+                      width: `${Math.max(2, (m.total / topTotal) * 100)}%`,
+                      background: colorFor(m.category),
+                    }}
+                  />
+                </div>
+              </div>
+              <p className="font-data shrink-0 text-right text-[16px] font-bold tracking-tight text-text">
+                {formatRupee(m.total)}
+                <span className="block text-[11.5px] font-medium text-faint">
+                  {formatCount(m.count)} txns
+                </span>
+              </p>
+            </div>
+          </Stagger>
+        ))}
+      </section>
+      <RoundingNote className="mt-3" />
     </>
   )
 }

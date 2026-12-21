@@ -7,16 +7,18 @@ import {
   Card, PageHeader, Loading, EmptyState, ErrorState, CategoryBadge,
   btnClass, inputClass, selectClass,
 } from '../components/Common'
+import { Avatar, ProgressRing, Stagger } from '../components/ui'
+import Icon from '../components/icons'
 
 function currentMonthValue() {
   const now = new Date()
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 }
 
-function barColor(budget) {
-  if (budget.status === 'over') return 'bg-red'
-  if (budget.status === 'warning') return 'bg-accent'
-  return 'bg-green'
+function ringColor(budget) {
+  if (budget.status === 'over') return 'rgb(var(--c-red))'
+  if (budget.status === 'warning') return 'rgb(var(--c-amber))'
+  return colorFor(budget.category)
 }
 
 function statusLabel(budget) {
@@ -56,55 +58,49 @@ function BudgetRow({ budget, onSave, onDelete, busy }) {
   }
 
   return (
-    <article className="border-b border-border/50 py-4 last:border-0">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <CategoryBadge category={budget.category} color={colorFor(budget.category)} />
-          <span className="font-data text-sm text-muted">
-            {formatRupee(budget.spent)} of {formatRupee(budget.monthly_limit)}
-          </span>
+    <article className="surface card-hover flex h-full flex-col rounded-[24px] border border-border/70 p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <Avatar name={budget.category} size={42} />
+          <div className="min-w-0">
+            <p className="truncate text-[15px] font-bold tracking-tight text-text">{budget.category}</p>
+            <p className="text-[12.5px] text-faint">{plural(budget.count, 'transaction')}</p>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span
-            className={`inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 font-sora text-xs ${status.classes}`}
-          >
-            {status.text}
-          </span>
-          <span className="font-data text-sm font-medium text-text">
-            {formatPct(pct)}
-          </span>
-        </div>
+        <span className={`pill shrink-0 ${status.classes}`}>{status.text}</span>
       </div>
 
-      <div
-        className="mt-2.5 h-2 overflow-hidden rounded-full bg-surface"
-        role="progressbar"
-        aria-valuenow={Math.round(Math.min(pct, 100))}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={`${budget.category} budget ${formatPct(pct)} used`}
-      >
-        <div
-          className={`h-full rounded-full transition-[width] ${barColor(budget)}`}
-          style={{ width: `${Math.min(pct, 100)}%` }}
+      <div className="mt-5 flex items-center gap-5">
+        <ProgressRing
+          pct={pct}
+          size={104}
+          stroke={10}
+          color={ringColor(budget)}
+          label={formatPct(pct)}
+          sublabel="used"
         />
+        <div className="min-w-0">
+          <p className="font-data text-[26px] font-bold leading-tight tracking-tight text-text">
+            {formatRupee(budget.spent)}
+          </p>
+          <p className="text-sm text-muted">of {formatRupee(budget.monthly_limit)} limit</p>
+          <p className="mt-2 text-[12.5px] leading-relaxed text-faint">
+            Gross {formatRupee(budget.gross_spend)}
+            {budget.refunds > 0 && <> · refunds −{formatRupee(budget.refunds)}</>}
+            {budget.cashback > 0 && <> · cashback −{formatRupee(budget.cashback)}</>}
+          </p>
+          {budget.projected_spend != null && (
+            <p className="mt-1 text-[12.5px] text-faint">
+              Projected {formatRupee(budget.projected_spend)} at this pace
+              {budget.projected_over && budget.status !== 'over' && (
+                <span className="font-semibold text-amber"> — over budget</span>
+              )}
+            </p>
+          )}
+        </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <p className="font-data text-[11px] leading-relaxed text-faint">
-          Gross {formatRupee(budget.gross_spend)}
-          {budget.refunds > 0 && <> · refunds −{formatRupee(budget.refunds)}</>}
-          {budget.cashback > 0 && <> · cashback −{formatRupee(budget.cashback)}</>}
-          {' · '}{plural(budget.count, 'transaction')}
-          {budget.projected_spend != null && (
-            <>
-              {' · '}projected {formatRupee(budget.projected_spend)} at this pace
-              {budget.projected_over && budget.status !== 'over' && (
-                <span className="text-accent"> — over budget</span>
-              )}
-            </>
-          )}
-        </p>
+      <div className="mt-auto pt-5">
         {editing ? (
           <div className="flex items-center gap-1.5">
             <label className="sr-only" htmlFor={`limit-${budget.id}`}>
@@ -145,7 +141,7 @@ function BudgetRow({ budget, onSave, onDelete, busy }) {
               type="button"
               onClick={() => onDelete(budget)}
               disabled={busy}
-              className={btnClass}
+              className={`${btnClass} hover:text-red`}
               aria-label={`Delete ${budget.category} budget`}
             >
               Delete
@@ -245,13 +241,18 @@ export default function Budgets() {
     <>
       <PageHeader
         title="Budgets"
-        subtitle={
-          budgets.length
-            ? `${formatMonth(month)} · ${formatRupee(totalSpent)} spent of ${formatRupee(totalLimit)} budgeted (net of refunds/cashback)`
-            : `${formatMonth(month)} · no budgets yet`
-        }
+        meta={[
+          <span key="month"><strong>{formatMonth(month)}</strong></span>,
+          ...(budgets.length
+            ? [
+                <span key="spent">{formatRupee(totalSpent)} spent</span>,
+                <span key="limit">of {formatRupee(totalLimit)} budgeted</span>,
+                <span key="net">net of refunds</span>,
+              ]
+            : [<span key="none">no budgets yet</span>]),
+        ]}
       >
-        <label className="font-data text-sm text-muted" htmlFor="budget-month">
+        <label className="text-[13px] font-medium text-muted" htmlFor="budget-month">
           Month
         </label>
         <input
@@ -268,8 +269,8 @@ export default function Budgets() {
           role="alert"
           className="mb-4 rounded-2xl border border-red/40 bg-red/[0.06] px-5 py-4"
         >
-          <p className="font-sora text-sm font-semibold text-red">
-            🚨 Over budget in {formatMonth(month)}:{' '}
+          <p className="flex items-center gap-2 text-sm font-semibold text-red">
+            Over budget in {formatMonth(month)}:{' '}
             {over.map((b) => `${b.category} by ${formatRupee(b.over_by)}`).join(' · ')}
           </p>
         </div>
@@ -294,7 +295,7 @@ export default function Budgets() {
       >
         <form onSubmit={addBudget} className="flex flex-wrap items-end gap-2">
           <div className="flex flex-col gap-1">
-            <label className="font-data text-xs text-muted" htmlFor="budget-category">
+            <label className="text-[13px] font-medium text-muted" htmlFor="budget-category">
               Category
             </label>
             <select
@@ -310,7 +311,7 @@ export default function Budgets() {
             </select>
           </div>
           <div className="flex flex-col gap-1">
-            <label className="font-data text-xs text-muted" htmlFor="budget-limit">
+            <label className="text-[13px] font-medium text-muted" htmlFor="budget-limit">
               Monthly limit (₹)
             </label>
             <input
@@ -340,19 +341,24 @@ export default function Budgets() {
           <EmptyState
             title="No budgets yet"
             message="Add a monthly limit for a category above — progress is tracked against net spend, so refunds and cashback count in your favour."
+            showCommand={false}
           />
         </div>
       ) : (
-        <Card
-          title={`${formatMonth(month)} progress`}
-          subtitle={
-            isCurrentMonth
-              ? 'Most at-risk first · projection is a linear pace estimate'
-              : 'Most at-risk first'
-          }
-          className="mt-6"
-        >
-          {budgets.map((budget) => (
+        <section className="mt-8" aria-label={`${formatMonth(month)} budget progress`}>
+          <div className="mb-3">
+            <h2 className="text-[17px] font-bold tracking-tight text-text">
+              {formatMonth(month)} progress
+            </h2>
+            <p className="mt-0.5 text-[13px] text-muted">
+              {isCurrentMonth
+                ? 'Most at-risk first · projection is a linear pace estimate'
+                : 'Most at-risk first'}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {budgets.map((budget, i) => (
+            <Stagger key={budget.id} index={i} className="h-full">
             <BudgetRow
               key={budget.id}
               budget={budget}
@@ -365,13 +371,15 @@ export default function Budgets() {
                 }
               }}
             />
+            </Stagger>
           ))}
-          <p className="mt-4 font-data text-[11px] leading-relaxed text-faint">
+          </div>
+          <p className="mt-4 text-[12px] leading-relaxed text-faint">
             Spend is net: debits minus refunds, cashback and reversals,
             with a matched refund counted in its purchase's category.
             Fees, interest and bill payments never count toward a budget.
           </p>
-        </Card>
+        </section>
       )}
     </>
   )

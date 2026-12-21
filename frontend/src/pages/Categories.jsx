@@ -7,6 +7,8 @@ import {
   Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
   thClass, tdClass, rowClass,
 } from '../components/Common'
+import { Avatar, TrendBadge } from '../components/ui'
+import Icon from '../components/icons'
 import { DonutChart } from '../components/Charts'
 
 const RANGES = [
@@ -185,9 +187,9 @@ export default function Categories() {
         className={`inline-flex items-center gap-1 transition-colors hover:text-text ${sortKey === k ? 'text-accent' : ''}`}
       >
         {label}
-        <span aria-hidden="true" className="text-[9px]">
-          {sortKey === k ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
-        </span>
+        {sortKey === k && (
+          <Icon name={sortDir === 'asc' ? 'arrowUp' : 'arrowDown'} className="h-3.5 w-3.5" />
+        )}
       </button>
     </th>
   )
@@ -196,7 +198,11 @@ export default function Categories() {
     <>
       <PageHeader
         title="Categories"
-        subtitle={selectedMonth ? `${plural(cats.length, 'category')} · ${formatMonth(selectedMonth)}` : rangeLabel}
+        meta={[
+          <span key="count">{plural(cats.length, 'category')}</span>,
+          <span key="range"><strong>{selectedMonth ? formatMonth(selectedMonth) : rangeLabel}</strong></span>,
+          <span key="total">{formatRupee(breakdownTotal)} total</span>,
+        ]}
       />
 
       {/* Range pills + single-month selector */}
@@ -210,7 +216,7 @@ export default function Categories() {
               setRange(r.key)
               setSelectedMonth('')
             }}
-            className={`rounded-full px-3.5 py-1.5 font-sora text-xs transition-colors ${
+            className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium shadow-sm transition-colors ${
               range === r.key && !selectedMonth
                 ? 'border border-accent/50 bg-accent/15 font-semibold text-accent'
                 : 'border border-border bg-surface/50 text-muted hover:border-faint/60 hover:text-text'
@@ -227,8 +233,8 @@ export default function Categories() {
             setSelectedMonth(m)
             setRange(m ? '' : 'all')
           }}
-          className={`rounded-full border px-3.5 py-1.5 font-sora text-xs ${
-            selectedMonth ? 'border-accent/50 bg-accent/15 text-accent' : 'border-border bg-bg text-muted'
+          className={`rounded-full border px-3.5 py-1.5 text-[13px] font-medium shadow-sm ${
+            selectedMonth ? 'border-accent/50 bg-accent/15 text-accent' : 'border-border bg-card text-muted'
           }`}
         >
           <option value="">-- Pick month --</option>
@@ -241,7 +247,7 @@ export default function Categories() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <Card title="Spend Split" className="lg:col-span-2">
+        <Card title="Spend split" subtitle="Top categories by share" className="lg:col-span-2">
           {donut.length ? (
             <DonutChart data={donut} height={320} />
           ) : (
@@ -249,7 +255,7 @@ export default function Categories() {
           )}
         </Card>
 
-        <Card title="Breakdown" className="lg:col-span-3">
+        <Card title="Breakdown" subtitle="Select a category to see its transactions" className="lg:col-span-3">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[520px] border-collapse">
               <caption className="sr-only">Spend breakdown by category; activate a row to see its transactions</caption>
@@ -273,9 +279,15 @@ export default function Categories() {
                         aria-expanded={isOpen}
                         className={`cursor-pointer ${rowClass} ${rowBg(c.pct_of_income)}`}
                       >
-                        <td className={`${tdClass} text-left font-sora text-text`}>
-                          <span aria-hidden="true" className={`mr-2 inline-block text-[10px] text-faint transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}>▶</span>
-                          {c.category}
+                        <td className={`${tdClass} text-left`}>
+                          <span className="flex items-center gap-2.5">
+                            <Avatar name={c.category} size={32} className="rounded-[10px]" />
+                            <span className="font-semibold text-text">{c.category}</span>
+                            <Icon
+                              name="expand"
+                              className={`h-4 w-4 text-faint transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}
+                            />
+                          </span>
                         </td>
                         <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
                           {formatRupee(c.total)}
@@ -289,19 +301,16 @@ export default function Categories() {
                         <td className={`${tdClass} text-right text-muted`}>{formatPct(c.pct_of_income)}</td>
                         <td className={`${tdClass} text-right`}>
                           {c.mom_change == null ? (
-                            <span className="text-muted">—</span>
+                            <span className="text-faint">—</span>
                           ) : (
-                            <span className={c.mom_change > 0 ? 'text-red' : c.mom_change < 0 ? 'text-green' : 'text-muted'}>
-                              {c.mom_change > 0 ? '+' : ''}
-                              {formatPct(c.mom_change)}
-                            </span>
+                            <TrendBadge pct={c.mom_change} suffix="" />
                           )}
                         </td>
                       </tr>
                       {isOpen && (
                         <tr key={`${c.category}-txns`} className="border-b border-border/50">
                           <td colSpan={5} className="p-0">
-                            <div className="bg-bg/60 px-4 py-3">
+                            <div className="bg-surface/50 px-4 py-3">
                               {catTxnsLoading ? (
                                 <p className="font-data text-xs text-muted">Loading…</p>
                               ) : (
@@ -309,7 +318,7 @@ export default function Categories() {
                                   <p className="mb-2 font-data text-xs text-muted">
                                     {plural(catTxns.length, 'transaction')} · {formatRupee(txnSum)}
                                   </p>
-                                  <div className="max-h-96 overflow-y-auto rounded-md border border-border">
+                                  <div className="max-h-96 overflow-y-auto rounded-[14px] border border-border bg-card">
                                     <table className="w-full min-w-[440px] border-collapse">
                                       <thead>
                                         <tr className="sticky top-0 border-b border-border bg-card">

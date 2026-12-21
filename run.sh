@@ -69,7 +69,20 @@ if [ ! -f ".env" ]; then
 fi
 
 # --- Frontend build (only when needed) ----------------------------------------
-if [ "$REBUILD" -eq 1 ] || [ ! -f "frontend/dist/index.html" ]; then
+# Rebuild when forced, when dist is missing, or when any frontend source /
+# config is newer than the built index.html. Without the staleness check,
+# `git pull && ./run.sh` silently serves the previous build forever --
+# new markup with old compiled CSS (e.g. dark-theme text on light cards).
+FRONTEND_STALE=0
+if [ -f "frontend/dist/index.html" ]; then
+  if [ -n "$(find frontend/src frontend/index.html frontend/tailwind.config.js \
+      frontend/postcss.config.js frontend/vite.config.js frontend/package.json \
+      -newer frontend/dist/index.html -print -quit 2>/dev/null)" ]; then
+    FRONTEND_STALE=1
+    echo "note: frontend sources are newer than frontend/dist -- rebuilding."
+  fi
+fi
+if [ "$REBUILD" -eq 1 ] || [ "$FRONTEND_STALE" -eq 1 ] || [ ! -f "frontend/dist/index.html" ]; then
   if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
     echo "error: Node.js 18+ and npm are required to build the frontend," >&2
     echo "and frontend/dist is missing. Install Node from https://nodejs.org" >&2

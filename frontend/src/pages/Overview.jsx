@@ -303,8 +303,8 @@ export default function Overview() {
 
       {/* Insight feed lead: one plain-language read of the range. */}
       <Stagger index={0}>
-        <div className="flex items-start gap-3 rounded-[22px] border border-accent/25 bg-accent/[0.07] px-5 py-4">
-          <span aria-hidden="true" className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+        <div className="flex items-start gap-3 rounded-[22px] border border-accent/35 bg-gradient-to-r from-accent/[0.14] via-accent/[0.08] to-accent-2/[0.10] px-5 py-4 shadow-card">
+          <span aria-hidden="true" className="bg-gradient-accent mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl shadow-glow">
             <Icon name="spark" className="h-5 w-5" />
           </span>
           <p className="text-[15px] leading-relaxed text-text">{insightLine}</p>

@@ -306,6 +306,9 @@ export default function Cards() {
                   <p className="truncate text-[15px] font-bold tracking-tight">{c.name}</p>
                   <p className="text-[12px] font-medium opacity-80">
                     {formatPct(share)} of net spend
+                    {c.last4 && (
+                      <span className="font-data"> · •••• {c.last4}</span>
+                    )}
                   </p>
                 </div>
                 <Icon name="cards" className="h-6 w-6 shrink-0 opacity-90" />
@@ -434,13 +437,37 @@ export default function Cards() {
                 />
               </div>
             ) : (
-              <div className="mt-4 flex gap-2">
-                <button type="button" onClick={() => setEditingId(c.id)} className={`${btnClass} px-4 py-1.5`}>
-                  Edit
-                </button>
-                <button type="button" onClick={() => remove(c)} className={`${btnClass} px-4 py-1.5 hover:text-red`}>
-                  Remove
-                </button>
+              <div className="mt-4 flex justify-end">
+                <details className="group/menu relative">
+                  <summary
+                    aria-label={`Actions for ${c.name}`}
+                    className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full text-lg leading-none text-muted transition-colors hover:bg-surface hover:text-text [&::-webkit-details-marker]:hidden"
+                  >
+                    ⋯
+                  </summary>
+                  <div className="surface absolute bottom-10 right-0 z-20 w-36 rounded-2xl border border-border/70 p-1.5 shadow-lift">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.closest('details')?.removeAttribute('open')
+                        setEditingId(c.id)
+                      }}
+                      className="block w-full rounded-xl px-3 py-2 text-left text-sm font-medium text-text transition-colors hover:bg-surface"
+                    >
+                      Edit card
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.closest('details')?.removeAttribute('open')
+                        remove(c)
+                      }}
+                      className="block w-full rounded-xl px-3 py-2 text-left text-sm font-medium text-red transition-colors hover:bg-red/10"
+                    >
+                      Remove card
+                    </button>
+                  </div>
+                </details>
               </div>
             )}
             </div>

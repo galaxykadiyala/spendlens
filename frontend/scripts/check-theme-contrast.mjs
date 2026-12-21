@@ -26,7 +26,7 @@ function tokensFor(selectorPattern) {
 }
 
 const themes = {
-  light: tokensFor(/:root\s*\{([^}]*)\}/),
+  light: tokensFor(/:root(?:,\s*:root\[data-theme='light'\])?\s*\{([^}]*)\}/),
   dark: tokensFor(/:root\[data-theme='dark'\]\s*\{([^}]*)\}/),
 }
 

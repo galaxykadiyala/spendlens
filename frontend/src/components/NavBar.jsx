@@ -107,7 +107,7 @@ function NavList({ reviewCount, compact = false, onNavigate }) {
       {NAV_GROUPS.map((group) => (
         <div key={group.label}>
           {!compact && (
-            <p className="px-3 pb-1.5 text-xs font-semibold text-faint">{group.label}</p>
+            <p className="px-3 pb-1.5 text-xs font-semibold uppercase tracking-wide text-muted">{group.label}</p>
           )}
           <ul className="space-y-0.5">
             {group.links.map((l) => (
@@ -130,7 +130,7 @@ function NavList({ reviewCount, compact = false, onNavigate }) {
                     } ${
                       isActive
                         ? 'bg-accent/12 font-semibold text-accent shadow-sm'
-                        : 'text-muted hover:translate-x-0.5 hover:bg-surface hover:text-text'
+                        : 'font-medium text-text/75 hover:translate-x-0.5 hover:bg-surface hover:text-text'
                     }`
                   }
                 >
@@ -147,7 +147,7 @@ function NavList({ reviewCount, compact = false, onNavigate }) {
                       {l.to === '/review' && reviewCount > 0 && (
                         <span
                           aria-hidden="true"
-                          className={`inline-flex min-w-[20px] items-center justify-center rounded-full bg-red px-1.5 py-0.5 text-[11px] font-semibold leading-none text-on-red ${
+                          className={`inline-flex min-w-[20px] items-center justify-center rounded-full bg-red/12 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-red ring-1 ring-inset ring-red/25 ${
                             compact ? 'absolute -right-0.5 -top-0.5' : ''
                           }`}
                         >
@@ -315,7 +315,7 @@ export default function NavBar({ collapsed, onToggleCollapse }) {
                 {l.to === '/review' && reviewCount > 0 && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-[calc(50%-18px)] top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red px-1 py-0.5 text-[10px] font-semibold leading-none text-on-red"
+                    className="absolute right-[calc(50%-18px)] top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red/12 px-1 py-0.5 text-[10px] font-semibold leading-none text-red ring-1 ring-inset ring-red/25"
                   >
                     {reviewCount}
                   </span>

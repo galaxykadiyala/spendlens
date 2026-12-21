@@ -1,7 +1,11 @@
-fastapi
-uvicorn[standard]
-pdfplumber
-python-dotenv
-pandas
-anthropic
-pikepdf
+# SpendLens runtime dependencies (Python 3.11+).
+# Ranges are pinned to versions with broad prebuilt-wheel availability so
+# installs don't fall back to source builds. pikepdf is capped at 9.3.0:
+# later releases dropped Intel (x86_64) macOS wheels.
+fastapi>=0.110,<0.116
+uvicorn[standard]>=0.29,<0.35
+pdfplumber>=0.11,<0.12
+python-dotenv>=1.0,<2.0
+pandas>=2.0,<2.3
+anthropic>=0.39,<0.50
+pikepdf>=8.0,<=9.3.0

@@ -1,16 +1,25 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api'
-import { PageHeader, Loading, EmptyState, InsightCard } from '../components/Common'
+import { useCallback, useEffect, useState } from 'react'
+import { api, plural } from '../api'
+import { PageHeader, Loading, EmptyState, ErrorState, InsightCard } from '../components/Common'
 
 export default function Insights() {
   const [insights, setInsights] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  useEffect(() => {
-    api.insights().then(setInsights).finally(() => setLoading(false))
+  const load = useCallback(() => {
+    setLoading(true)
+    setError('')
+    api.insights()
+      .then(setInsights)
+      .catch(() => setError('Insights could not be fetched. Check that the backend is running, then try again.'))
+      .finally(() => setLoading(false))
   }, [])
 
-  if (loading) return <Loading />
+  useEffect(load, [load])
+
+  if (loading) return (<><PageHeader title="Insights" /><Loading /></>)
+  if (error) return (<><PageHeader title="Insights" /><ErrorState message={error} onRetry={load} /></>)
 
   const counts = insights.reduce(
     (acc, i) => {
@@ -24,7 +33,7 @@ export default function Insights() {
     <>
       <PageHeader
         title="Insights"
-        subtitle={`${counts.red} alerts · ${counts.amber} watch · ${counts.green} good`}
+        subtitle={`${plural(counts.red, 'alert')} · ${counts.amber} watch · ${counts.green} good`}
       />
       {insights.length === 0 ? (
         <EmptyState message="No insights yet. Parse statements to generate insights." />

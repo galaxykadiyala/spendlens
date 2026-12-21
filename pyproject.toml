@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spendlens"
+version = "1.1.0"
+description = "Local Indian credit-card statement analyzer — parse PDF statements into a local dashboard. Nothing is uploaded anywhere."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# Mirrors requirements.txt (kept for the documented `pip install -r` flow).
+# pikepdf is capped at 9.3.0: later releases dropped Intel (x86_64) macOS wheels.
+dependencies = [
+    "fastapi>=0.110,<0.116",
+    "uvicorn[standard]>=0.29,<0.35",
+    "pdfplumber>=0.11,<0.12",
+    "python-dotenv>=1.0,<2.0",
+    "pandas>=2.0,<2.3",
+    "anthropic>=0.39,<0.50",
+    "pikepdf>=8.0,<=9.3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0,<9.0"]
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

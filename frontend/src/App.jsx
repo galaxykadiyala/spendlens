@@ -12,9 +12,9 @@ import Rewards from './pages/Rewards'
 
 export default function App() {
   return (
-    <div className="min-h-screen">
+    <div className="flex min-h-screen flex-col">
       <NavBar />
-      <main className="mx-auto max-w-7xl px-6 py-8">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 animate-fade-up sm:px-6 sm:py-8">
         <Routes>
           <Route path="/" element={<Overview />} />
           <Route path="/categories" element={<Categories />} />
@@ -27,6 +27,11 @@ export default function App() {
           <Route path="/review" element={<Review />} />
         </Routes>
       </main>
+      <footer className="border-t border-border/60 py-4">
+        <p className="mx-auto max-w-7xl px-4 font-data text-[11px] text-faint sm:px-6">
+          SpendLens · your statements, parsed and summarised locally.
+        </p>
+      </footer>
     </div>
   )
 }

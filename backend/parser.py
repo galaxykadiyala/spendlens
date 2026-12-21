@@ -1328,6 +1328,208 @@ def _month_from_transactions(txns):
     return max(months) if months else ""
 
 
+# --------------------------------------------------------------------------- #
+# Statement summary + reconciliation
+# --------------------------------------------------------------------------- #
+# Generic header labels across banks. Order matters: specific labels first so
+# e.g. "minimum amount due" is never read as the total.
+_TOTAL_DUE_LABELS = (
+    r"total\s+amount\s+due",
+    r"total\s+payment\s+due",
+    r"net\s+amount\s+due",
+    r"total\s+amount\s+payable",
+    r"amount\s+payable",
+    r"total\s+payable",
+    r"balance\s+due",
+    r"net\s+outstanding(?:\s+balance)?",
+    r"total\s+outstanding(?:\s+balance)?",
+    r"total\s+due",
+    r"(?<!minimum )(?<!min\. )(?<!min )amount\s+due",
+)
+_MINIMUM_DUE_LABELS = (
+    r"minimum\s+amount\s+due",
+    r"minimum\s+payment\s+due",
+    r"min\.?\s+amount\s+due",
+    r"minimum\s+amount\s+payable",
+    r"minimum\s+payable",
+    r"minimum\s+payment",
+    r"minimum\s+due",
+)
+_DUE_DATE_LABELS = (
+    r"payment\s+due\s+date",
+    r"due\s+date",
+    r"pay\s+by\s+date",
+    r"last\s+date\s+(?:for|of)\s+payment",
+    r"payment\s+by",
+)
+# Amount with optional currency marker; Indian comma grouping included.
+_SUMMARY_AMOUNT = r"(?:₹|rs\.?|inr)?[^\S\n]*([\d,]+(?:\.\d{1,2})?)"
+# Date shapes seen in statement headers.
+_SUMMARY_DATE = (
+    r"(\d{1,2}[\s/-][A-Za-z]{3,9}[\s/-]\d{2,4}"
+    r"|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}"
+    r"|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2})"
+)
+
+
+def _parse_any_date(raw):
+    """Parse a header date in any common statement format to ISO, or None."""
+    raw = re.sub(r"\s+", " ", (raw or "").strip().strip(","))
+    if not raw:
+        return None
+    iso = parse_date(raw)
+    if iso:
+        return iso
+    for fmt in ("%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y",
+                "%d %B %Y", "%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def _find_labeled(text, labels, value_pattern):
+    """First value for a label, in layout-preference order.
+
+    1. label then value on the same line ("Total Amount Due: 1,234.00")
+    2. value then label on the same line (table columns: "1,234.00 Total Due")
+    3. label then value on the next line (stacked summary boxes)
+
+    Keeping same-line matches ahead of next-line ones stops a label whose
+    value precedes it from swallowing the next field's number.
+    """
+    patterns = (
+        lambda label: label + r"[^\S\n]*[:\-]?[^\S\n]*" + value_pattern,
+        lambda label: value_pattern + r"[^\S\n]{1,4}" + label + r"\b",
+        lambda label: label + r"[^\S\n]*[:\-]?[^\S\n]*\n[^\S\n]*" + value_pattern,
+    )
+    for make in patterns:
+        for label in labels:
+            m = re.search(make(label), text, re.IGNORECASE)
+            if m:
+                return m.group(1)
+    return None
+
+
+def _summary_amount(text, labels):
+    raw = _find_labeled(text, labels, _SUMMARY_AMOUNT)
+    if raw is None:
+        return None
+    try:
+        return round(float(raw.replace(",", "")), 2)
+    except ValueError:
+        return None
+
+
+def extract_statement_summary(text, card=None):
+    """Extract header figures from statement text, best-effort and generic.
+
+    Returns a dict with ``card``, ``total_due``, ``minimum_due``,
+    ``due_date``, ``statement_date``, ``period_start``, ``period_end`` and
+    ``statement_month`` (amounts as floats, dates as ISO strings; missing
+    values are None). Patterns cover the label variants Indian banks use
+    (total amount due / total payment due / net amount due / amount
+    payable, minimum ..., payment due date, statement/billing period).
+    """
+    text = text or ""
+    total_due = _summary_amount(text, _TOTAL_DUE_LABELS)
+    minimum_due = _summary_amount(text, _MINIMUM_DUE_LABELS)
+
+    due_raw = _find_labeled(text, _DUE_DATE_LABELS, _SUMMARY_DATE)
+    due_date = _parse_any_date(due_raw) if due_raw else None
+
+    # Statement period: "<label> 05 Apr 2026 to 04 May 2026" (also - / –).
+    period_start = period_end = None
+    m = re.search(
+        r"(?:statement|billing)\s+(?:period|cycle)[^\n0-9A-Za-z]{0,6}"
+        + _SUMMARY_DATE + r"\s*(?:to|through|[-–—])\s*" + _SUMMARY_DATE,
+        text, re.IGNORECASE,
+    )
+    if not m:
+        m = re.search(
+            r"for\s+the\s+period[^\n0-9A-Za-z]{0,6}"
+            + _SUMMARY_DATE + r"\s*(?:to|through|[-–—])\s*" + _SUMMARY_DATE,
+            text, re.IGNORECASE,
+        )
+    if m:
+        period_start = _parse_any_date(m.group(1))
+        period_end = _parse_any_date(m.group(2))
+
+    # Statement (generation) date.
+    statement_date = None
+    sd_raw = _find_labeled(
+        text, (r"statement\s+date", r"billing\s+date", r"statement\s+generated\s+on"),
+        _SUMMARY_DATE,
+    )
+    if sd_raw:
+        statement_date = _parse_any_date(sd_raw)
+    if period_end is None:
+        period_end = statement_date
+
+    month_source = period_end or statement_date
+    return {
+        "card": card,
+        "total_due": total_due,
+        "minimum_due": minimum_due,
+        "due_date": due_date,
+        "statement_date": statement_date,
+        "period_start": period_start,
+        "period_end": period_end,
+        "statement_month": month_source[:7] if month_source else None,
+    }
+
+
+def build_statement_record(summary, transactions, card=None, source_file=None):
+    """Combine an extracted summary with parsed transactions + reconciliation.
+
+    ``parsed_total`` is the sum of parsed debit amounts. Reconciliation is
+    informative, not a hard assertion: a statement's total due also reflects
+    the previous balance, payments and credits, so parsed spend can
+    legitimately differ. Status is ``ok`` when the difference is within
+    max(₹100, 2% of total due), ``warn`` when it is larger (worth a manual
+    look — a missed page/layout change usually shows up here), and
+    ``unknown`` when no total due could be extracted.
+    """
+    summary = summary or {}
+    txns = transactions or []
+    parsed_total = round(float(sum(
+        -(t.get("amount") or 0) if t.get("is_credit") else (t.get("amount") or 0)
+        for t in txns
+    )), 2)
+    total_due = summary.get("total_due")
+    if total_due is None:
+        status, difference, coverage = "unknown", None, None
+    else:
+        difference = round(parsed_total - total_due, 2)
+        coverage = round(parsed_total / total_due * 100, 1) if total_due > 0 else None
+        tolerance = max(100.0, 0.02 * abs(total_due))
+        status = "ok" if abs(difference) <= tolerance else "warn"
+    statement_month = (
+        summary.get("statement_month")
+        or _month_from_transactions(txns)
+        or None
+    )
+    return {
+        "card": card or summary.get("card"),
+        "source_file": source_file,
+        "statement_month": statement_month,
+        "month": statement_month,
+        "period_start": summary.get("period_start"),
+        "period_end": summary.get("period_end"),
+        "statement_date": summary.get("statement_date"),
+        "total_due": total_due,
+        "minimum_due": summary.get("minimum_due"),
+        "due_date": summary.get("due_date"),
+        "parsed_total": parsed_total,
+        "txn_count": len(txns),
+        "difference": difference,
+        "coverage_pct": coverage,
+        "status": status,
+    }
+
+
 # A description that is just a date, optionally prefixed with "To" (statement
 # period fragments like "To 04 MAR 2026" / "04 Mar 2026" / "21/01/26").
 _NOISE_DATE_RE = re.compile(
@@ -1382,7 +1584,8 @@ def detect_bank(pdf_path):
 def detect_and_parse(pdf_path):
     """Detect the bank, parse it, and extract reward points.
 
-    Returns ``{"transactions": [...], "rewards": dict|None}``. Each transaction
+    Returns ``{"transactions": [...], "rewards": dict|None,
+    "statement": dict|None, "card": str}``. Each transaction
     dict has: date, description, raw_description, amount, card, category,
     confidence, suggested_category, source_file. Returns empty transactions (and
     rewards None) if the bank is unrecognized. Uses context managers throughout.
@@ -1390,7 +1593,7 @@ def detect_and_parse(pdf_path):
     card = detect_bank(pdf_path)
     if not card:
         logger.error("Bank format not recognized: %s", os.path.basename(pdf_path))
-        return {"transactions": [], "rewards": None}
+        return {"transactions": [], "rewards": None, "statement": None, "card": ""}
 
     with pdfplumber.open(pdf_path) as pdf:
         head = ""
@@ -1452,7 +1655,19 @@ def detect_and_parse(pdf_path):
         month = _statement_month_from_text(full_text) or _month_from_transactions(txns)
         rewards["statement_month"] = month
 
-    return {"transactions": txns, "rewards": rewards}
+    # Statement header summary + reconciliation. Header figures live on the
+    # first pages; fall back to the full text for anything missing there.
+    summary = extract_statement_summary(head, card=card)
+    if summary["total_due"] is None or summary["due_date"] is None:
+        fallback = extract_statement_summary(full_text, card=card)
+        for key, value in fallback.items():
+            if summary.get(key) is None and value is not None:
+                summary[key] = value
+    statement = build_statement_record(summary, txns, card=card,
+                                       source_file=source_file)
+
+    return {"transactions": txns, "rewards": rewards,
+            "statement": statement, "card": card}
 
 
 def parse_file(pdf_path):
@@ -1462,13 +1677,16 @@ def parse_file(pdf_path):
     Used by the FastAPI ``/api/parse`` route.
     """
     source_file = os.path.basename(pdf_path)
-    result = {"ok": False, "card": None, "transactions": [], "rewards": None, "error": None}
+    result = {"ok": False, "card": None, "transactions": [], "rewards": None,
+              "statement": None, "error": None}
     try:
         parsed = detect_and_parse(pdf_path)
         txns = parsed["transactions"]
         result["transactions"] = txns
         result["rewards"] = parsed.get("rewards")
-        result["card"] = txns[0]["card"] if txns else (detect_bank(pdf_path) or None)
+        result["statement"] = parsed.get("statement")
+        result["card"] = (txns[0]["card"] if txns
+                          else (parsed.get("card") or detect_bank(pdf_path) or None))
         result["ok"] = True
     except Exception as exc:  # never crash the batch on one file
         result["error"] = str(exc)

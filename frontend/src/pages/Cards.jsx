@@ -1,38 +1,67 @@
-import { useEffect, useState } from 'react'
-import { api, formatINR } from '../api'
-import { Card, PageHeader, Loading, EmptyState } from '../components/Common'
+import { useCallback, useEffect, useState } from 'react'
+import { api, formatRupee, formatPct, plural, roundINR, sumRounded } from '../api'
+import {
+  Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
+} from '../components/Common'
 import { HorizontalBarChart, DonutChart } from '../components/Charts'
 
 export default function Cards() {
   const [cards, setCards] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  useEffect(() => {
-    api.cards().then(setCards).finally(() => setLoading(false))
+  const load = useCallback(() => {
+    setLoading(true)
+    setError('')
+    api.cards()
+      .then(setCards)
+      .catch(() => setError('Card data could not be fetched. Check that the backend is running, then try again.'))
+      .finally(() => setLoading(false))
   }, [])
 
-  if (loading) return <Loading />
+  useEffect(load, [load])
+
+  if (loading) return (<><PageHeader title="Cards" /><Loading /></>)
+  if (error) return (<><PageHeader title="Cards" /><ErrorState message={error} onRetry={load} /></>)
   if (!cards.length) return (<><PageHeader title="Cards" /><EmptyState /></>)
 
-  const barData = cards.map((c) => ({ name: c.card, total: c.total }))
+  // Headline total is the sum of the rounded per-card totals shown below,
+  // and each share is derived from those same rounded figures.
+  const rounded = cards.map((c) => ({ ...c, total: roundINR(c.total) }))
+  const grandTotal = sumRounded(rounded.map((c) => c.total))
+  const barData = rounded.map((c) => ({ name: c.card, total: c.total }))
 
   return (
     <>
-      <PageHeader title="Cards" subtitle={`${cards.length} cards`} />
+      <PageHeader
+        title="Cards"
+        subtitle={`${plural(cards.length, 'card')} · ${formatRupee(grandTotal)} total spend`}
+      />
 
       <Card title="Spend by Card">
-        <HorizontalBarChart data={barData} dataKey="total" nameKey="name" height={Math.max(220, cards.length * 48)} />
+        <HorizontalBarChart
+          data={barData}
+          dataKey="total"
+          nameKey="name"
+          seriesName="Spend"
+          height={Math.max(220, cards.length * 48)}
+        />
+        <RoundingNote className="mt-2" />
       </Card>
 
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {cards.map((c) => (
+        {rounded.map((c) => (
           <Card key={c.card} title={c.card}>
-            <div className="mb-3 flex items-baseline justify-between">
-              <span className="font-data text-2xl text-text">₹{formatINR(c.total)}</span>
-              <span className="font-data text-xs text-muted">{c.pct}% of spend</span>
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <span className="font-data text-2xl font-medium tracking-tight text-text">
+                {formatRupee(c.total)}
+              </span>
+              <span className="font-data text-xs text-muted">
+                {formatPct(grandTotal ? (c.total / grandTotal) * 100 : 0)} of spend
+              </span>
             </div>
             <DonutChart
-              data={c.categories.slice(0, 6).map((x) => ({ name: x.category, value: x.total }))}
+              data={c.categories.slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
               height={220}
             />
           </Card>

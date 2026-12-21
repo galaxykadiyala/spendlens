@@ -10,6 +10,11 @@ import sqlite3
 from collections import Counter
 from datetime import date, datetime, timedelta
 
+try:
+    from backend.txn_types import classify_transaction, is_credit_type, normalize_type
+except ImportError:  # running from inside backend/
+    from txn_types import classify_transaction, is_credit_type, normalize_type
+
 # Resolve DB path from env, defaulting to ./data/spendlens.db relative to repo root.
 _DEFAULT_DB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "spendlens.db"
@@ -34,7 +39,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     card_number TEXT DEFAULT "",
     is_credit INTEGER DEFAULT 0,
     excluded INTEGER DEFAULT 0,
-    fingerprint TEXT DEFAULT ''
+    fingerprint TEXT DEFAULT '',
+    txn_type TEXT DEFAULT 'debit'
 );
 CREATE TABLE IF NOT EXISTS statements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,7 +57,18 @@ CREATE TABLE IF NOT EXISTS statements (
     difference REAL,
     coverage_pct REAL,
     status TEXT DEFAULT 'unknown',
-    parsed_at TEXT
+    parsed_at TEXT,
+    parsed_gross REAL,
+    parsed_credits REAL,
+    parsed_refunds REAL,
+    parsed_cashback REAL,
+    parsed_reversals REAL,
+    parsed_fees REAL,
+    parsed_interest REAL,
+    parsed_payments REAL,
+    parsed_net_spend REAL,
+    parsed_net_cost REAL,
+    empty_reason TEXT DEFAULT '' 
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS category_overrides (pattern TEXT PRIMARY KEY, category TEXT);
@@ -109,12 +126,24 @@ _MIGRATIONS = [
     ("is_credit", "is_credit INTEGER DEFAULT 0"),
     ("excluded", "excluded INTEGER DEFAULT 0"),
     ("fingerprint", "fingerprint TEXT DEFAULT ''"),
+    ("txn_type", "txn_type TEXT DEFAULT 'debit'"),
 ]
 
 # Columns added to `statements` after its introduction (same safe pattern).
 _STATEMENT_MIGRATIONS = [
     ("difference", "difference REAL"),
     ("coverage_pct", "coverage_pct REAL"),
+    ("parsed_gross", "parsed_gross REAL"),
+    ("parsed_credits", "parsed_credits REAL"),
+    ("parsed_refunds", "parsed_refunds REAL"),
+    ("parsed_cashback", "parsed_cashback REAL"),
+    ("parsed_reversals", "parsed_reversals REAL"),
+    ("parsed_fees", "parsed_fees REAL"),
+    ("parsed_interest", "parsed_interest REAL"),
+    ("parsed_payments", "parsed_payments REAL"),
+    ("parsed_net_spend", "parsed_net_spend REAL"),
+    ("parsed_net_cost", "parsed_net_cost REAL"),
+    ("empty_reason", "empty_reason TEXT DEFAULT ''"),
 ]
 
 
@@ -160,14 +189,17 @@ def _normalize_merchant(description):
 
 def fingerprint_base(row):
     """Hash of the identity fields: date | amount (2dp) | normalized
-    description | card. Two rows with the same base are the same purchase
-    as far as a statement can tell."""
-    amount = float(row.get("amount", 0) or 0)
+    description | card | txn_type. Type is part of identity: a purchase
+    and its refund share every other field but must both survive, while a
+    re-parse after the credits upgrade adds the refund without
+    duplicating the debit."""
+    amount = abs(float(row.get("amount", 0) or 0))
     identity = "|".join([
         str(row.get("date") or ""),
         f"{amount:.2f}",
         _normalize_merchant(row.get("description") or "").lower(),
         str(row.get("card") or "").strip().lower(),
+        normalize_type(row),
     ])
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
@@ -203,7 +235,8 @@ def _backfill_fingerprints(conn):
     Returns the number of rows backfilled.
     """
     rows = conn.execute(
-        "SELECT id, date, description, amount, card FROM transactions "
+        "SELECT id, date, description, amount, card, txn_type, is_credit "
+        "FROM transactions "
         "WHERE fingerprint IS NULL OR fingerprint = '' ORDER BY id"
     ).fetchall()
     for r in rows:
@@ -254,6 +287,70 @@ def dedupe_existing():
         conn.close()
 
 
+def _classify_existing_rows(conn):
+    """Type every existing row from description + is_credit (pre-v2 DBs).
+
+    Rows stored before txn_type existed default to 'debit', including fee
+    and interest debits; classification recovers those, and any stored
+    credit rows become refund/cashback/reversal/payment.
+    """
+    rows = conn.execute(
+        "SELECT id, description, is_credit FROM transactions ORDER BY id"
+    ).fetchall()
+    for r in rows:
+        txn_type = classify_transaction(r["description"] or "", bool(r["is_credit"]))
+        conn.execute(
+            "UPDATE transactions SET txn_type = ?, is_credit = ? WHERE id = ?",
+            (txn_type, 1 if is_credit_type(txn_type) else 0, r["id"]),
+        )
+    return len(rows)
+
+
+def _fill_missing_types(conn):
+    """Fill blank/inconsistent txn_type values on an already-migrated DB."""
+    rows = conn.execute(
+        "SELECT id, description, amount, txn_type, is_credit FROM transactions "
+        "WHERE txn_type IS NULL OR txn_type = '' "
+        "OR (is_credit = 1 AND txn_type = 'debit') ORDER BY id"
+    ).fetchall()
+    for r in rows:
+        txn_type = classify_transaction(r["description"] or "", bool(r["is_credit"]))
+        conn.execute(
+            "UPDATE transactions SET txn_type = ?, is_credit = ? WHERE id = ?",
+            (txn_type, 1 if is_credit_type(txn_type) else 0, r["id"]),
+        )
+    return len(rows)
+
+
+def _recompute_fingerprints(conn, preserve_group_counts):
+    """Recompute all fingerprints under the typed identity.
+
+    When the DB already had fingerprints, identical rows still present are
+    legitimate twins (double-imports were already deduped), so each group
+    keeps its count via occurrence indexes. When it had none, identical
+    rows are double-imports: all get occurrence 0 and _dedupe_existing
+    removes the extras.
+    """
+    rows = conn.execute(
+        "SELECT id, date, description, amount, card, txn_type, is_credit "
+        "FROM transactions ORDER BY id"
+    ).fetchall()
+    occurrences = Counter()
+    for r in rows:
+        row = dict(r)
+        base = fingerprint_base(row)
+        occurrence = occurrences[base] if preserve_group_counts else 0
+        occurrences[base] += 1
+        fingerprint = hashlib.sha256(
+            f"{base}|{occurrence}".encode("utf-8")
+        ).hexdigest()
+        conn.execute(
+            "UPDATE transactions SET fingerprint = ? WHERE id = ?",
+            (fingerprint, r["id"]),
+        )
+    return len(rows)
+
+
 def init_db():
     """Create tables/indexes if missing, migrate older DBs, seed default settings.
 
@@ -264,14 +361,35 @@ def init_db():
     """
     conn = connect()
     try:
+        # Capture pre-migration state: schema version 2 = typed transactions
+        # with type-aware fingerprints.
+        pre_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        had_fingerprints = False
+        if _table_exists(conn, "transactions"):
+            cols = _existing_columns(conn, "transactions")
+            if "fingerprint" in cols:
+                had_fingerprints = conn.execute(
+                    "SELECT 1 FROM transactions "
+                    "WHERE fingerprint IS NOT NULL AND fingerprint != '' LIMIT 1"
+                ).fetchone() is not None
         conn.executescript(SCHEMA)
         _migrate(conn)
         conn.execute("DROP INDEX IF EXISTS idx_txn_fingerprint")
-        _backfill_fingerprints(conn)
-        _dedupe_existing(conn)
+        if pre_version < 2:
+            _classify_existing_rows(conn)
+            _recompute_fingerprints(conn, preserve_group_counts=had_fingerprints)
+            _dedupe_existing(conn)
+            conn.execute("PRAGMA user_version = 2")
+        else:
+            _fill_missing_types(conn)
+            _backfill_fingerprints(conn)
+            _dedupe_existing(conn)
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_fingerprint "
             "ON transactions(fingerprint) WHERE fingerprint != ''"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_txn_type ON transactions(txn_type)"
         )
         # Seed default monthly income only if not already set.
         cur = conn.execute("SELECT value FROM settings WHERE key = 'monthly_income'")
@@ -415,17 +533,18 @@ def insert_transactions_detailed(rows):
             fingerprint = hashlib.sha256(
                 f"{base}|{occurrence}".encode("utf-8")
             ).hexdigest()
+            txn_type = normalize_type(r)
             cur = conn.execute(
                 "INSERT OR IGNORE INTO transactions "
                 "(date, description, raw_description, amount, card, category, "
                 " source_file, parsed_at, confidence, suggested_category, "
-                " card_number, is_credit, fingerprint) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " card_number, is_credit, fingerprint, txn_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     r.get("date"),
                     r.get("description"),
                     r.get("raw_description", r.get("description")),
-                    float(r.get("amount", 0) or 0),
+                    abs(float(r.get("amount", 0) or 0)),
                     r.get("card"),
                     r.get("category", "Miscellaneous"),
                     r.get("source_file"),
@@ -433,8 +552,9 @@ def insert_transactions_detailed(rows):
                     float(r.get("confidence", 0.0) or 0.0),
                     r.get("suggested_category", "") or "",
                     r.get("card_number", "") or "",
-                    1 if r.get("is_credit") else 0,
+                    1 if is_credit_type(txn_type) else 0,
                     fingerprint,
+                    txn_type,
                 ),
             )
             inserted += cur.rowcount
@@ -532,18 +652,21 @@ def set_suggestion(txn_id, suggested_category, confidence):
 def get_review_queue():
     """Transactions needing review: Miscellaneous OR confidence < 0.7.
 
-    Ordered by amount DESC so the highest-impact items surface first.
+    Only debits and refunds queue — payments, cashback, reversals, fees
+    and interest have fixed categories and never need review. Ordered by
+    amount DESC so the highest-impact items surface first.
     """
     conn = connect()
     try:
         cur = conn.execute(
             "SELECT id, date, description, amount, card, category, "
-            "suggested_category, confidence "
+            "suggested_category, confidence, txn_type, is_credit "
             "FROM transactions "
             "WHERE excluded = 0 "
+            "AND COALESCE(txn_type, 'debit') IN ('debit', 'refund') "
             "AND ( "
-            "    (category = 'Miscellaneous' AND confidence < 1.0) "
-            "    OR (confidence < 0.7 AND category != 'Miscellaneous') "
+            "    (category IN ('Miscellaneous', 'Refunds') AND confidence < 1.0) "
+            "    OR (confidence < 0.7 AND category NOT IN ('Miscellaneous', 'Refunds')) "
             ") "
             "ORDER BY amount DESC, id DESC"
         )
@@ -560,7 +683,9 @@ def low_confidence_transactions(threshold=0.0):
     conn = connect()
     try:
         cur = conn.execute(
-            "SELECT id, description FROM transactions WHERE confidence <= ? AND excluded = 0",
+            "SELECT id, description FROM transactions "
+            "WHERE confidence <= ? AND excluded = 0 "
+            "AND COALESCE(txn_type, 'debit') IN ('debit', 'refund')",
             (float(threshold),),
         )
         return [dict(r) for r in cur.fetchall()]
@@ -571,7 +696,7 @@ def low_confidence_transactions(threshold=0.0):
 def query_transactions(card=None, category=None, month=None, q=None,
                        min_amount=None, max_amount=None, limit=None, offset=0,
                        order_by="date", order_dir="DESC", excluded=None,
-                       include_excluded=False):
+                       include_excluded=False, txn_type=None):
     """Flexible transaction query. Returns (rows, total_count).
 
     `month` is matched as a YYYY-MM prefix on the ISO date string.
@@ -593,6 +718,9 @@ def query_transactions(card=None, category=None, month=None, q=None,
     if category:
         where.append("category = ?")
         params.append(category)
+    if txn_type:
+        where.append("COALESCE(txn_type, 'debit') = ?")
+        params.append(txn_type)
     if month:
         where.append("substr(date, 1, 7) = ?")
         params.append(month)
@@ -610,7 +738,7 @@ def query_transactions(card=None, category=None, month=None, q=None,
     where_sql = ("WHERE " + " AND ".join(where)) if where else ""
 
     # Whitelist order columns to avoid SQL injection.
-    allowed_cols = {"date", "amount", "description", "card", "category", "id"}
+    allowed_cols = {"date", "amount", "description", "card", "category", "id", "txn_type"}
     if order_by not in allowed_cols:
         order_by = "date"
     order_dir = "DESC" if str(order_dir).upper() != "ASC" else "ASC"
@@ -660,57 +788,53 @@ def toggle_excluded(txn_id, excluded):
 
 
 def auto_match_refunds():
-    """Exclude refund pairs: a debit and a same-amount credit on the same card
-    within 30 days. Marks both ``excluded = 1`` and returns the number of pairs.
+    """Count refund rows matched to an original purchase.
 
-    Pairing requires credit rows (``is_credit = 1``). The PDF parsers currently
-    skip credit lines, so on a debit-only dataset this finds 0 pairs until
-    credits are captured.
+    A match is a refund and an earlier (or same-day) debit with the same
+    normalized merchant, amount and card, within 180 days. Matching is
+    used for category netting in aggregation; rows are NOT excluded —
+    refunds already net against spend by type, so excluding both sides
+    would only hide gross/refund totals. Returns the number of pairs.
     """
-    from datetime import datetime
-
-    def _d(s):
-        try:
-            return datetime.strptime(s, "%Y-%m-%d")
-        except (TypeError, ValueError):
-            return None
-
     conn = connect()
     try:
         rows = [dict(r) for r in conn.execute(
-            "SELECT id, date, amount, card, is_credit FROM transactions WHERE excluded = 0"
+            "SELECT id, date, description, amount, card, txn_type, is_credit "
+            "FROM transactions WHERE excluded = 0 ORDER BY date, id"
         ).fetchall()]
-
-        from collections import defaultdict
-        groups = defaultdict(lambda: {"debit": [], "credit": []})
-        for r in rows:
-            key = (r["card"], round(r["amount"] or 0, 2))
-            groups[key]["credit" if r["is_credit"] else "debit"].append(r)
-
-        to_exclude = set()
-        pairs = 0
-        for g in groups.values():
-            used_debits = set()
-            for cr in g["credit"]:
-                cd = _d(cr["date"])
-                for db_row in g["debit"]:
-                    if db_row["id"] in used_debits:
-                        continue
-                    dd = _d(db_row["date"])
-                    if cd and dd and abs((cd - dd).days) <= 30:
-                        used_debits.add(db_row["id"])
-                        to_exclude.add(cr["id"])
-                        to_exclude.add(db_row["id"])
-                        pairs += 1
-                        break
-
-        if to_exclude:
-            conn.executemany("UPDATE transactions SET excluded = 1 WHERE id = ?",
-                             [(i,) for i in to_exclude])
-            conn.commit()
-        return pairs
     finally:
         conn.close()
+
+    def _d(value):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            return None
+
+    debits = {}
+    for r in rows:
+        if normalize_type(r) == "debit":
+            key = (r.get("card"), round(abs(r.get("amount") or 0), 2),
+                   _normalize_merchant(r.get("description") or "").lower())
+            debits.setdefault(key, []).append(r)
+
+    pairs = 0
+    used = set()
+    for r in rows:
+        if normalize_type(r) != "refund":
+            continue
+        key = (r.get("card"), round(abs(r.get("amount") or 0), 2),
+               _normalize_merchant(r.get("description") or "").lower())
+        refund_date = _d(r.get("date"))
+        for debit in debits.get(key, []):
+            if debit["id"] in used:
+                continue
+            debit_date = _d(debit.get("date"))
+            if refund_date and debit_date and 0 <= (refund_date - debit_date).days <= 180:
+                used.add(debit["id"])
+                pairs += 1
+                break
+    return pairs
 
 
 # --------------------------------------------------------------------------- #
@@ -836,8 +960,12 @@ def upsert_statement(statement):
             "INSERT INTO statements "
             "(card, source_file, statement_month, period_start, period_end, "
             " total_due, minimum_due, due_date, parsed_total, txn_count, "
-            " difference, coverage_pct, status, parsed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            " difference, coverage_pct, status, parsed_at, parsed_gross, "
+            " parsed_credits, parsed_refunds, parsed_cashback, "
+            " parsed_reversals, parsed_fees, parsed_interest, "
+            " parsed_payments, parsed_net_spend, parsed_net_cost, empty_reason) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+            "        ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(source_file) DO UPDATE SET "
             " card = excluded.card, statement_month = excluded.statement_month, "
             " period_start = excluded.period_start, "
@@ -846,7 +974,18 @@ def upsert_statement(statement):
             " parsed_total = excluded.parsed_total, "
             " txn_count = excluded.txn_count, difference = excluded.difference, "
             " coverage_pct = excluded.coverage_pct, status = excluded.status, "
-            " parsed_at = excluded.parsed_at",
+            " parsed_at = excluded.parsed_at, "
+            " parsed_gross = excluded.parsed_gross, "
+            " parsed_credits = excluded.parsed_credits, "
+            " parsed_refunds = excluded.parsed_refunds, "
+            " parsed_cashback = excluded.parsed_cashback, "
+            " parsed_reversals = excluded.parsed_reversals, "
+            " parsed_fees = excluded.parsed_fees, "
+            " parsed_interest = excluded.parsed_interest, "
+            " parsed_payments = excluded.parsed_payments, "
+            " parsed_net_spend = excluded.parsed_net_spend, "
+            " parsed_net_cost = excluded.parsed_net_cost, "
+            " empty_reason = excluded.empty_reason",
             (
                 statement.get("card"),
                 statement.get("source_file"),
@@ -862,6 +1001,17 @@ def upsert_statement(statement):
                 statement.get("coverage_pct"),
                 statement.get("status") or "unknown",
                 datetime.now().isoformat(timespec="seconds"),
+                statement.get("parsed_gross"),
+                statement.get("parsed_credits"),
+                statement.get("parsed_refunds"),
+                statement.get("parsed_cashback"),
+                statement.get("parsed_reversals"),
+                statement.get("parsed_fees"),
+                statement.get("parsed_interest"),
+                statement.get("parsed_payments"),
+                statement.get("parsed_net_spend"),
+                statement.get("parsed_net_cost"),
+                statement.get("empty_reason") or "",
             ),
         )
         conn.commit()

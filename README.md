@@ -10,13 +10,13 @@ Works with HDFC (Diners Black, Swiggy, Year-End), HSBC LIVE+, IDFC First (Power+
 
 A dark, local dashboard with:
 
-- **Overview** — total/monthly/savings stats with a **From–To month range** and a per-month spend breakdown
+- **Overview** — **net spend** headline (refunds/cashback netted) with gross/net toggle, breakdown strip, **From–To month range** and a per-month spend breakdown
 - **Categories** — donut + sortable table, with **This Month / Last 3M / 6M / This Year / All** range pills
 - **Monthly** — stacked-area trend by category; click a month to expand its transactions
 - **Cards** — spend comparison and per-card category splits
 - **Merchants** — top merchants by spend
 - **Rewards** — reward-point balances, trend, effective earn-rate per card, category optimizer
-- **Transactions** — search/filter/sort, inline re-categorize, **exclude** rows from totals, **auto-match refunds**, CSV export
+- **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **match refunds**, CSV export
 - **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review)
 - **Insights** — red/amber/green spending alerts
 
@@ -69,11 +69,29 @@ With the virtualenv active:
 python parse.py --folder ./data/statements
 ```
 
-This reads every PDF, detects the bank, extracts debits (credits/payments are skipped), categorizes them, and writes to a local SQLite DB at `data/spendlens.db`. Re-running is **idempotent** — already-parsed files are skipped unless you pass `--clear`.
+This reads every PDF, detects the bank, extracts **all** rows — purchases, refunds, cashback, reversals, fees, interest and payments, each stored with a `txn_type` — categorizes them, and writes to a local SQLite DB at `data/spendlens.db`. Re-running is **idempotent** — already-parsed files are skipped unless you pass `--force` or `--clear`.
+
+### Net spend: refunds and cashback count
+
+Spend figures are **net** by default:
+
+- **Net spend** = debits − refunds − cashback − reversals
+- **Net cost** = net spend + fees + interest (shown separately)
+- **Payments** (paying the bill) are never spend and are excluded from both
+- A refund matched to its original purchase (same card, merchant and amount) nets in that purchase's category; unmatched refunds sit in a **Refunds** category and are flagged in the API (`refund_unmatched`)
+- The Overview has a **net/gross toggle**; API responses carry `gross_spend`, `refunds`, `cashback`, `reversals`, `fees`, `interest`, `payments`, `net_spend` and `net_cost` per month, category, card and merchant
+
+**Upgrading an existing database:** existing rows are typed automatically on first start. To capture credits from statements parsed before this feature, re-parse them:
+
+```bash
+python parse.py --folder ./data/statements --force   # dedupe-safe: adds credits, skips known debits
+```
+
+Use `--clear` instead for a clean rebuild — recommended if a parser label fix (e.g. Axis Horizon vs Amex) needs to relabel rows already stored under the wrong card, since fingerprints include the card.
 
 ### Trust checks: dedupe + reconciliation
 
-- **Duplicate protection** — every transaction gets a fingerprint (hash of date, amount, normalized merchant, and card, plus an occurrence index for identical purchases listed twice in one statement). Re-importing a file, or importing overlapping statements, skips duplicates instead of double-counting; the parse summary reports how many were skipped. Known limitation: a genuinely new purchase identical in date, amount, merchant, and card to one already stored, arriving in a different file without its twin, is treated as a duplicate — that combination across overlapping statements is far more often the same purchase.
+- **Duplicate protection** — every transaction gets a fingerprint (hash of date, amount, normalized merchant, card and transaction type, plus an occurrence index for identical purchases listed twice in one statement). Re-importing a file, or importing overlapping statements, skips duplicates instead of double-counting; the parse summary reports how many were skipped. Known limitation: a genuinely new purchase identical in date, amount, merchant, and card to one already stored, arriving in a different file without its twin, is treated as a duplicate — that combination across overlapping statements is far more often the same purchase.
 - **Statement reconciliation** — for each file, the statement header (total due, minimum due, due date, period) is extracted where possible and stored alongside the parsed total. The parse summary reports `ok` (parsed spend within ₹100 / 2% of total due), `warn` (larger gap — worth checking for missed pages, though a previous balance or payments also cause gaps), and `unknown` (no total due found). Records are available at `GET /api/statements`, and `/api/summary` includes `due_soon` (latest statement per card, soonest due date first).
 - **Merchant normalization** — gateway prefixes (`RSP*`, `PAYU*`, `RAZORPAY*`, …), city suffixes, and reference numbers are stripped for categorization and merchant grouping, so `RSP*SWIGGY BENGALURU IN` and `SWIGGY` count as one merchant. Stored descriptions are unchanged.
 
@@ -236,6 +254,7 @@ done
 python parse.py --folder ./data/statements              # parse new files (idempotent)
 python parse.py --folder ./data/statements --income 100000   # set monthly income
 python parse.py --folder ./data/statements --clear      # wipe transactions + statement records, re-parse everything
+python parse.py --folder ./data/statements --force      # re-parse known files too (dedupe adds only new rows, e.g. credits)
 python parse.py --folder ./data/statements --verbose    # DEBUG logging (which strategy won)
 python parse.py --folder ./data/statements --workers 8  # parallel parsing workers
 
@@ -264,7 +283,7 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | GET | `/api/review-queue` | Transactions needing categorization (Miscellaneous or confidence < 0.7) |
 | POST | `/api/bulk-categorize` | `[{id, category}]` — confirm many at once |
 | POST | `/api/transactions/{id}/exclude` | `{excluded: true/false}` — exclude/include a row |
-| POST | `/api/transactions/auto-exclude-refunds` | Auto-match debit/credit refund pairs |
+| POST | `/api/transactions/auto-exclude-refunds` | Count refunds matched to original purchases (rows are not excluded; refunds net by type) |
 | POST | `/api/parse` | Re-parse the statements folder |
 | GET | `/api/export/csv` | Download active transactions as CSV |
 

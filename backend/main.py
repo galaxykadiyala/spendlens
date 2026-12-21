@@ -32,10 +32,24 @@ from pydantic import BaseModel
 
 try:
     from backend import db, parser, categorizer
+    from backend.txn_types import (
+        aggregate as aggregate_types,
+        empty_totals,
+        add_to_totals,
+        normalize_type,
+        spend_contribution,
+    )
 except ImportError:  # running from inside backend/
     import db
     import parser
     import categorizer
+    from txn_types import (
+        aggregate as aggregate_types,
+        empty_totals,
+        add_to_totals,
+        normalize_type,
+        spend_contribution,
+    )
 
 app = FastAPI(title="SpendLens API", version="1.0")
 
@@ -73,14 +87,98 @@ def _round(x, n=2):
 
 
 def _category_month_totals(transactions):
-    """Return {category: {month: total}}."""
+    """Return {effective category: {month: net spend}} (refunds netted)."""
+    category_by_id, _ = _effective_categories(transactions)
     out = defaultdict(lambda: defaultdict(float))
     for t in transactions:
-        cat = t.get("category") or "Miscellaneous"
+        cat = category_by_id.get(t.get("id")) or t.get("category") or "Miscellaneous"
         m = _month_of(t["date"])
         if m:
-            out[cat][m] += t.get("amount") or 0
+            out[cat][m] += spend_contribution(t)
     return out
+
+def _rounded_totals(totals):
+    return {k: (_round(v) if isinstance(v, float) else v)
+            for k, v in totals.items()}
+
+
+def _effective_categories(transactions):
+    """Map transaction id -> category used for netting.
+
+    A refund matched to its original purchase (same card, normalized
+    merchant and amount, debit within the previous 180 days) nets in the
+    purchase's category. Unmatched refunds keep their own category
+    (usually "Refunds", flagged via ``refund_unmatched`` in aggregates).
+    Returns (category_by_id, matched_refund_ids).
+    """
+    from datetime import datetime
+
+    def _d(value):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            return None
+
+    category_by_id = {}
+    debits = defaultdict(list)
+    for t in transactions:
+        category_by_id[t.get("id")] = t.get("category") or "Miscellaneous"
+        if normalize_type(t) == "debit":
+            key = (
+                t.get("card"),
+                round(abs(t.get("amount") or 0), 2),
+                categorizer.normalize_merchant(t.get("description") or "").lower(),
+            )
+            debits[key].append(t)
+
+    matched = set()
+    used = set()
+    for t in sorted(transactions, key=lambda x: (x.get("date") or "", x.get("id") or 0)):
+        if normalize_type(t) != "refund":
+            continue
+        key = (
+            t.get("card"),
+            round(abs(t.get("amount") or 0), 2),
+            categorizer.normalize_merchant(t.get("description") or "").lower(),
+        )
+        refund_date = _d(t.get("date"))
+        for debit in debits.get(key, []):
+            if debit.get("id") in used:
+                continue
+            debit_date = _d(debit.get("date"))
+            if refund_date and debit_date and 0 <= (refund_date - debit_date).days <= 180:
+                used.add(debit.get("id"))
+                matched.add(t.get("id"))
+                category_by_id[t.get("id")] = (
+                    debit.get("category") or "Miscellaneous"
+                )
+                break
+    return category_by_id, matched
+
+
+def _group_totals(transactions, key_fn):
+    """{key: typed totals} grouping rows by key_fn(txn)."""
+    groups = {}
+    for t in transactions:
+        key = key_fn(t)
+        if key is None:
+            continue
+        if key not in groups:
+            groups[key] = empty_totals()
+        add_to_totals(groups[key], t)
+    return groups
+
+
+def _refunds_by(transactions, key_fn):
+    out = defaultdict(float)
+    for t in transactions:
+        if normalize_type(t) == "refund":
+            key = key_fn(t)
+            if key is not None:
+                out[key] += abs(t.get("amount") or 0)
+    return {k: _round(v) for k, v in sorted(out.items(), key=lambda kv: str(kv[0]))}
+
+
 
 
 # --------------------------------------------------------------------------- #
@@ -90,20 +188,41 @@ def _category_month_totals(transactions):
 def get_summary():
     txns = db.all_transactions()
     income = db.get_monthly_income()
-    total = sum(t["amount"] or 0 for t in txns)
+    totals = aggregate_types(txns)
+    total = totals["net_spend"]
     months = _sorted_months(txns)
     num_months = len(months) or 1
     monthly_avg = total / num_months
     cards = {t["card"] for t in txns if t.get("card")}
+    category_by_id, matched_refunds = _effective_categories(txns)
 
-    # Savings rate over the observed period: income earned vs amount spent.
+    # Savings rate over the observed period: income vs net cost of cards.
     total_income = income * num_months
-    savings_rate = ((total_income - total) / total_income * 100) if total_income else 0
+    savings_rate = ((total_income - totals["net_cost"]) / total_income * 100) if total_income else 0
 
     dates = sorted(t["date"] for t in txns if t.get("date"))
     return {
+        # Headline is NET spend: debits - refunds - cashback - reversals.
         "total_spend": _round(total),
+        "net_spend": _round(total),
+        "gross_spend": _round(totals["gross_spend"]),
+        "refunds_total": _round(totals["refunds"]),
+        "cashback_total": _round(totals["cashback"]),
+        "reversals_total": _round(totals["reversals"]),
+        "credits_total": _round(totals["credits"]),
+        "fees_total": _round(totals["fees"]),
+        "interest_total": _round(totals["interest"]),
+        "payments_total": _round(totals["payments"]),
+        "net_cost": _round(totals["net_cost"]),
+        "breakdown": _rounded_totals(totals),
+        "refunds_by_month": _refunds_by(txns, lambda t: _month_of(t.get("date"))),
+        "refunds_by_card": _refunds_by(txns, lambda t: t.get("card") or "Unknown"),
+        "refunds_by_category": _refunds_by(
+            txns, lambda t: category_by_id.get(t.get("id")) or "Refunds"),
+        "matched_refund_count": len(matched_refunds),
         "monthly_avg": _round(monthly_avg),
+        "monthly_avg_gross": _round(totals["gross_spend"] / num_months),
+        "monthly_avg_net_cost": _round(totals["net_cost"] / num_months),
         "savings_rate": _round(savings_rate, 1),
         "monthly_income": _round(income),
         "card_count": len(cards),
@@ -132,6 +251,7 @@ def get_transactions(
     sort: str = Query("date"),
     dir: str = Query("DESC"),
     excluded: int = Query(None),
+    txn_type: str = Query(None),
 ):
     offset = (page - 1) * per_page
     # When the client doesn't specify `excluded`, this list route shows all rows
@@ -141,7 +261,13 @@ def get_transactions(
         min_amount=min_amount, max_amount=max_amount,
         limit=per_page, offset=offset, order_by=sort, order_dir=dir,
         excluded=excluded, include_excluded=(excluded is None),
+        txn_type=txn_type,
     )
+    for row in rows:
+        row["txn_type"] = normalize_type(row)
+        row["is_credit"] = row["txn_type"] in (
+            "refund", "cashback", "reversal", "payment")
+        row["signed_amount"] = _round(spend_contribution(row))
     return {
         "transactions": rows,
         "total": total,
@@ -166,26 +292,37 @@ def post_exclude(txn_id: int, body: ExcludeBody):
 
 @app.post("/api/transactions/auto-exclude-refunds")
 def post_auto_exclude_refunds():
-    """Auto-match debit/credit refund pairs and exclude both sides."""
+    """Count refunds matched to original purchases (category netting).
+
+    Rows are not excluded: refunds already net against spend by type.
+    """
     pairs = db.auto_match_refunds()
-    return {"ok": True, "pairs_found": pairs}
+    return {"ok": True, "pairs_found": pairs, "matched_refunds": pairs,
+            "excluded": 0}
 
 
 @app.get("/api/categories")
 def get_categories():
     txns = db.all_transactions()
     income = db.get_monthly_income()
-    total = sum(t["amount"] or 0 for t in txns) or 1
+    totals = aggregate_types(txns)
+    total_net = totals["net_spend"]
     months = _sorted_months(txns)
     last_month = months[-1] if months else None
     prev_month = months[-2] if len(months) >= 2 else None
+    category_by_id, matched_refunds = _effective_categories(txns)
 
     cat_month = _category_month_totals(txns)
-    cat_total = {cat: sum(mt.values()) for cat, mt in cat_month.items()}
+    grouped = _group_totals(
+        txns, lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
+    unmatched_refunds = defaultdict(float)
+    for t in txns:
+        if normalize_type(t) == "refund" and t.get("id") not in matched_refunds:
+            unmatched_refunds[category_by_id.get(t.get("id")) or "Refunds"] += abs(t.get("amount") or 0)
 
     result = []
-    for cat, ctotal in sorted(cat_total.items(), key=lambda kv: kv[1], reverse=True):
-        # MoM change for the latest vs previous month.
+    for cat, cat_totals in sorted(
+            grouped.items(), key=lambda kv: kv[1]["net_spend"], reverse=True):
         mom = None
         if last_month and prev_month:
             cur = cat_month[cat].get(last_month, 0)
@@ -198,9 +335,22 @@ def get_categories():
                 mom = 0.0
         result.append({
             "category": cat,
-            "total": _round(ctotal),
-            "pct_of_total": _round(ctotal / total * 100, 1),
-            "pct_of_income": _round(ctotal / (income * (len(months) or 1)) * 100, 1) if income else 0,
+            # total = net spend in the category (refunds netted).
+            "total": _round(cat_totals["net_spend"]),
+            "net_spend": _round(cat_totals["net_spend"]),
+            "gross_spend": _round(cat_totals["gross_spend"]),
+            "refunds": _round(cat_totals["refunds"]),
+            "cashback": _round(cat_totals["cashback"]),
+            "reversals": _round(cat_totals["reversals"]),
+            "credits": _round(cat_totals["credits"]),
+            "fees": _round(cat_totals["fees"]),
+            "interest": _round(cat_totals["interest"]),
+            "payments": _round(cat_totals["payments"]),
+            "net_cost": _round(cat_totals["net_cost"]),
+            "refund_unmatched": _round(unmatched_refunds.get(cat, 0.0)),
+            "count": cat_totals["count"],
+            "pct_of_total": _round(cat_totals["net_spend"] / total_net * 100, 1) if total_net > 0 else 0,
+            "pct_of_income": _round(cat_totals["net_spend"] / (income * (len(months) or 1)) * 100, 1) if income else 0,
             "mom_change": _round(mom, 1) if mom is not None else None,
         })
     return result
@@ -208,39 +358,81 @@ def get_categories():
 
 @app.get("/api/monthly")
 def get_monthly():
+    """Per month+category typed totals; ``total`` is net spend."""
     txns = db.all_transactions()
-    cat_month = _category_month_totals(txns)
+    category_by_id, matched_refunds = _effective_categories(txns)
+    grouped = _group_totals(
+        txns,
+        lambda t: (_month_of(t.get("date")),
+                   category_by_id.get(t.get("id")) or "Miscellaneous")
+        if _month_of(t.get("date")) else None,
+    )
+    unmatched = defaultdict(float)
+    for t in txns:
+        if normalize_type(t) == "refund" and t.get("id") not in matched_refunds:
+            key = (_month_of(t.get("date")),
+                   category_by_id.get(t.get("id")) or "Refunds")
+            unmatched[key] += abs(t.get("amount") or 0)
     out = []
-    for cat, mt in cat_month.items():
-        for month, total in mt.items():
-            out.append({"month": month, "category": cat, "total": _round(total)})
+    for (month, cat), cat_totals in grouped.items():
+        out.append({
+            "month": month,
+            "category": cat,
+            "total": _round(cat_totals["net_spend"]),
+            "net_spend": _round(cat_totals["net_spend"]),
+            "gross_spend": _round(cat_totals["gross_spend"]),
+            "refunds": _round(cat_totals["refunds"]),
+            "cashback": _round(cat_totals["cashback"]),
+            "reversals": _round(cat_totals["reversals"]),
+            "credits": _round(cat_totals["credits"]),
+            "fees": _round(cat_totals["fees"]),
+            "interest": _round(cat_totals["interest"]),
+            "payments": _round(cat_totals["payments"]),
+            "net_cost": _round(cat_totals["net_cost"]),
+            "refund_unmatched": _round(unmatched.get((month, cat), 0.0)),
+            "count": cat_totals["count"],
+        })
     out.sort(key=lambda r: (r["month"], r["category"]))
     return out
 
 
 @app.get("/api/merchants")
 def get_merchants():
-    """Top merchants grouped by normalized name, so gateway/city variants
-    ("RSP*SWIGGY BENGALURU IN", "SWIGGY") count as one merchant."""
+    """Top merchants by net spend, grouped by normalized name so gateway/
+    city variants count as one merchant and refunds net against it."""
     txns = db.all_transactions()
-    agg = defaultdict(lambda: {"total": 0.0, "count": 0, "categories": defaultdict(int),
-                               "last_seen": None})
+    category_by_id, _ = _effective_categories(txns)
+    agg = {}
     for t in txns:
+        if normalize_type(t) == "payment":
+            continue
         name = categorizer.normalize_merchant(t.get("description") or "") or "Unknown"
-        a = agg[name]
-        a["total"] += t.get("amount") or 0
-        a["count"] += 1
-        a["categories"][t.get("category") or "Miscellaneous"] += 1
+        a = agg.setdefault(name, {
+            "totals": empty_totals(),
+            "categories": defaultdict(int),
+            "last_seen": None,
+        })
+        add_to_totals(a["totals"], t)
+        a["categories"][category_by_id.get(t.get("id")) or "Miscellaneous"] += 1
         d = t.get("date")
         if d and (a["last_seen"] is None or d > a["last_seen"]):
             a["last_seen"] = d
-    ranked = sorted(agg.items(), key=lambda kv: kv[1]["total"], reverse=True)[:20]
+    ranked = sorted(
+        agg.items(), key=lambda kv: kv[1]["totals"]["net_spend"], reverse=True)[:20]
     return [
         {
             "merchant": name,
             "category": max(a["categories"].items(), key=lambda kv: kv[1])[0],
-            "total": _round(a["total"]),
-            "count": a["count"],
+            "total": _round(a["totals"]["net_spend"]),
+            "net_spend": _round(a["totals"]["net_spend"]),
+            "gross_spend": _round(a["totals"]["gross_spend"]),
+            "refunds": _round(a["totals"]["refunds"]),
+            "cashback": _round(a["totals"]["cashback"]),
+            "reversals": _round(a["totals"]["reversals"]),
+            "fees": _round(a["totals"]["fees"]),
+            "interest": _round(a["totals"]["interest"]),
+            "net_cost": _round(a["totals"]["net_cost"]),
+            "count": a["totals"]["count"],
             "last_seen": a["last_seen"],
         }
         for name, a in ranked
@@ -256,25 +448,45 @@ def get_statements(card: str = Query(None)):
 @app.get("/api/cards")
 def get_cards():
     txns = db.all_transactions()
-    total_all = sum(t["amount"] or 0 for t in txns) or 1
-    card_total = defaultdict(float)
-    card_cat = defaultdict(lambda: defaultdict(float))
-    for t in txns:
-        card = t.get("card") or "Unknown"
-        amt = t.get("amount") or 0
-        card_total[card] += amt
-        card_cat[card][t.get("category") or "Miscellaneous"] += amt
+    totals = aggregate_types(txns)
+    total_net = totals["net_spend"]
+    category_by_id, _ = _effective_categories(txns)
+    grouped = _group_totals(txns, lambda t: t.get("card") or "Unknown")
 
     result = []
-    for card, ctotal in sorted(card_total.items(), key=lambda kv: kv[1], reverse=True):
+    for card, card_totals in sorted(
+            grouped.items(), key=lambda kv: kv[1]["net_spend"], reverse=True):
+        card_txns = [t for t in txns if (t.get("card") or "Unknown") == card]
+        cat_grouped = _group_totals(
+            card_txns,
+            lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
         categories = [
-            {"category": c, "total": _round(v)}
-            for c, v in sorted(card_cat[card].items(), key=lambda kv: kv[1], reverse=True)
+            {
+                "category": c,
+                "total": _round(v["net_spend"]),
+                "net_spend": _round(v["net_spend"]),
+                "gross_spend": _round(v["gross_spend"]),
+                "refunds": _round(v["refunds"]),
+                "net_cost": _round(v["net_cost"]),
+            }
+            for c, v in sorted(cat_grouped.items(),
+                               key=lambda kv: kv[1]["net_spend"], reverse=True)
         ]
         result.append({
             "card": card,
-            "total": _round(ctotal),
-            "pct": _round(ctotal / total_all * 100, 1),
+            "total": _round(card_totals["net_spend"]),
+            "net_spend": _round(card_totals["net_spend"]),
+            "gross_spend": _round(card_totals["gross_spend"]),
+            "refunds": _round(card_totals["refunds"]),
+            "cashback": _round(card_totals["cashback"]),
+            "reversals": _round(card_totals["reversals"]),
+            "credits": _round(card_totals["credits"]),
+            "fees": _round(card_totals["fees"]),
+            "interest": _round(card_totals["interest"]),
+            "payments": _round(card_totals["payments"]),
+            "net_cost": _round(card_totals["net_cost"]),
+            "count": card_totals["count"],
+            "pct": _round(card_totals["net_spend"] / total_net * 100, 1) if total_net > 0 else 0,
             "categories": categories,
         })
     return result
@@ -288,7 +500,8 @@ def get_insights():
     if not txns:
         return insights
 
-    total = sum(t["amount"] or 0 for t in txns) or 1
+    totals = aggregate_types(txns)
+    total = totals["net_spend"] or 1
     months = _sorted_months(txns)
     cat_month = _category_month_totals(txns)
     cat_total = {cat: sum(mt.values()) for cat, mt in cat_month.items()}
@@ -308,6 +521,8 @@ def get_insights():
                     "freshtohome", "fresh to home", "firstclub"]
     used = set()
     for t in txns:
+        if normalize_type(t) != "debit":
+            continue
         d = (t.get("description") or "").lower()
         for app in GROCERY_APPS:
             if app in d:
@@ -322,6 +537,8 @@ def get_insights():
     # Rule 3: recurring same-merchant ±10% appearing monthly >= 3 times -> subscription.
     merchant_months = defaultdict(list)  # name -> list of (month, amount)
     for t in txns:
+        if normalize_type(t) != "debit":
+            continue
         name = (t.get("description") or "").strip().lower()
         m = _month_of(t["date"])
         if name and m:
@@ -342,19 +559,16 @@ def get_insights():
 
     # Rule 4: medical transactions > 5000 -> likely one-time.
     for t in txns:
-        if (t.get("category") == "Medical") and (t.get("amount") or 0) > 5000:
+        if normalize_type(t) == "debit" and (t.get("category") == "Medical") and (t.get("amount") or 0) > 5000:
             insights.append({
                 "level": "amber",
                 "message": f"🏥 Large medical spend of ₹{t['amount']:,.0f} on {t['date']} — likely one-time",
                 "amount": _round(t["amount"]),
             })
 
-    # Rule 5: any month total > monthly income -> overspent.
-    month_totals = defaultdict(float)
-    for t in txns:
-        m = _month_of(t["date"])
-        if m:
-            month_totals[m] += t.get("amount") or 0
+    # Rule 5: any month net cost > monthly income -> overspent.
+    month_groups = _group_totals(txns, lambda t: _month_of(t.get("date")))
+    month_totals = {m: v["net_cost"] for m, v in month_groups.items()}
     for m, mt in sorted(month_totals.items()):
         if income and mt > income:
             insights.append({
@@ -385,7 +599,7 @@ def get_insights():
     num_months = len(months) or 1
     total_income = income * num_months
     if total_income:
-        savings_rate = (total_income - total) / total_income * 100
+        savings_rate = (total_income - totals["net_cost"]) / total_income * 100
         if savings_rate > 40:
             insights.append({
                 "level": "green",
@@ -454,6 +668,9 @@ def get_review_queue():
                 "category": r["category"],
                 "suggested_category": r.get("suggested_category") or "",
                 "confidence": _round(r.get("confidence") or 0.0, 2),
+                "txn_type": normalize_type(r),
+                "is_credit": normalize_type(r) in (
+                    "refund", "cashback", "reversal", "payment"),
             }
             for r in rows
         ],
@@ -496,13 +713,14 @@ def get_rewards_summary():
 
 @app.get("/api/rewards/rates")
 def get_rewards_rates():
-    """Effective reward rate per card: total_points / total_spend * 100."""
+    """Effective reward rate per card: total_points / net spend * 100."""
     summaries = db.get_points_by_card()
     txn_data = db.all_transactions()
 
-    spend_by_card = defaultdict(float)
-    for t in txn_data:
-        spend_by_card[t["card"]] += t["amount"] or 0
+    spend_by_card = {
+        card: v["net_spend"]
+        for card, v in _group_totals(txn_data, lambda t: t.get("card")).items()
+    }
 
     rates = []
     for s in summaries:
@@ -530,9 +748,10 @@ def get_rewards_optimize():
     rows = db.get_reward_summary()
     txn_data = db.all_transactions()
 
+    category_by_id, _ = _effective_categories(txn_data)
     spend = defaultdict(float)
     for t in txn_data:
-        spend[(t["card"], t.get("category", "Miscellaneous"))] += t["amount"] or 0
+        spend[(t["card"], category_by_id.get(t.get("id"), "Miscellaneous"))] += spend_contribution(t)
 
     pts = defaultdict(float)
     for r in rows:
@@ -567,12 +786,15 @@ def get_rewards_optimize():
 
 
 @app.post("/api/parse")
-def post_parse():
-    """Re-parse every PDF in STATEMENTS_FOLDER and insert new transactions.
+def post_parse(force: bool = Query(False)):
+    """Parse every PDF in STATEMENTS_FOLDER and insert new transactions.
 
-    Also stores each statement's header summary/reconciliation record and
-    reward summary (even when a statement yields 0 transactions), and
-    reports fingerprint duplicates skipped per file.
+    Already-parsed files are skipped unless ``force`` is set; forcing is
+    safe because fingerprint dedupe (type-aware) skips known rows and
+    only adds newly captured ones such as credits. Also stores each
+    statement's header summary/reconciliation record and reward summary
+    (even when a statement yields 0 transactions), and reports
+    fingerprint duplicates skipped per file.
     """
     folder = os.environ.get("STATEMENTS_FOLDER", "./data/statements")
     if not os.path.isdir(folder):
@@ -585,7 +807,7 @@ def post_parse():
     for fname in sorted(os.listdir(folder)):
         if not fname.lower().endswith(".pdf"):
             continue
-        if db.source_already_parsed(fname):
+        if not force and db.source_already_parsed(fname):
             results.append({"file": fname, "status": "skipped", "transactions": 0})
             continue
         res = parser.parse_file(os.path.join(folder, fname))
@@ -600,12 +822,21 @@ def post_parse():
             if rewards and rewards.get("statement_month") and res.get("card"):
                 db.insert_reward_summary(res["card"], rewards["statement_month"],
                                          rewards, fname)
+            file_totals = aggregate_types(res["transactions"])
             results.append({
                 "file": fname, "status": "parsed", "card": res["card"],
                 "transactions": inserted, "duplicates_skipped": duplicates,
                 "statement_status": statement.get("status") if statement else None,
                 "total_due": statement.get("total_due") if statement else None,
                 "due_date": statement.get("due_date") if statement else None,
+                "empty_reason": res.get("empty_reason", ""),
+                "gross_spend": _round(file_totals["gross_spend"]),
+                "refunds": _round(file_totals["refunds"]),
+                "net_spend": _round(file_totals["net_spend"]),
+                "fees": _round(file_totals["fees"]),
+                "interest": _round(file_totals["interest"]),
+                "payments": _round(file_totals["payments"]),
+                "net_cost": _round(file_totals["net_cost"]),
             })
         else:
             results.append({"file": fname, "status": "failed", "error": res["error"]})
@@ -619,11 +850,16 @@ def export_csv():
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["id", "date", "description", "raw_description", "amount",
+                     "txn_type", "is_credit", "signed_amount",
                      "card", "category", "source_file", "parsed_at"])
     for t in txns:
+        txn_type = normalize_type(t)
         writer.writerow([
             t.get("id"), t.get("date"), t.get("description"), t.get("raw_description"),
-            t.get("amount"), t.get("card"), t.get("category"),
+            t.get("amount"), txn_type,
+            1 if txn_type in ("refund", "cashback", "reversal", "payment") else 0,
+            _round(spend_contribution(t)),
+            t.get("card"), t.get("category"),
             t.get("source_file"), t.get("parsed_at"),
         ])
     buf.seek(0)

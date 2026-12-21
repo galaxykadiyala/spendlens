@@ -31,7 +31,7 @@ export default function Merchants() {
     <>
       <PageHeader
         title="Top Merchants"
-        subtitle={`Top ${plural(merchants.length, 'merchant')} by total spend · ${formatRupee(listedTotal)} combined`}
+        subtitle={`Top ${plural(merchants.length, 'merchant')} by net spend · ${formatRupee(listedTotal)} combined`}
       />
       <Card>
         <div className="overflow-x-auto">
@@ -42,7 +42,8 @@ export default function Merchants() {
                 <th scope="col" className={`${thClass} text-left`}>#</th>
                 <th scope="col" className={`${thClass} text-left`}>Merchant</th>
                 <th scope="col" className={`${thClass} text-left`}>Category</th>
-                <th scope="col" className={`${thClass} text-right`}>Total</th>
+                <th scope="col" className={`${thClass} text-right`}>Net</th>
+                <th scope="col" className={`${thClass} text-right`}>Refunds</th>
                 <th scope="col" className={`${thClass} text-right`}>Txns</th>
                 <th scope="col" className={`${thClass} text-right`}>Last Seen</th>
               </tr>
@@ -58,6 +59,9 @@ export default function Merchants() {
                   <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
                     {formatRupee(m.total)}
                   </td>
+                  <td className={`${tdClass} whitespace-nowrap text-right ${m.refunds > 0 ? 'text-green' : 'text-faint'}`}>
+                    {m.refunds > 0 ? `−${formatRupee(m.refunds)}` : '—'}
+                  </td>
                   <td className={`${tdClass} text-right text-muted`}>{formatCount(m.count)}</td>
                   <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>{m.last_seen}</td>
                 </tr>
@@ -71,7 +75,7 @@ export default function Merchants() {
                 <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
                   {formatRupee(listedTotal)}
                 </td>
-                <td colSpan={2} />
+                <td colSpan={3} />
               </tr>
             </tfoot>
           </table>

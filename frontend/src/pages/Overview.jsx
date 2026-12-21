@@ -169,6 +169,7 @@ export default function Overview() {
   const [error, setError] = useState('')
   const [fromMonth, setFromMonth] = useState('')
   const [toMonth, setToMonth] = useState('')
+  const [spendMode, setSpendMode] = useState('net') // 'net' | 'gross'
 
   const load = useCallback(() => {
     setLoading(true)
@@ -208,11 +209,28 @@ export default function Overview() {
     const inRange = (m) => (!fromMonth || m >= fromMonth) && (!toMonth || m <= toMonth)
     const monthTotals = {}
     const catTotals = {}
+    const breakdown = {
+      gross: 0, refunds: 0, cashback: 0, reversals: 0,
+      fees: 0, interest: 0, payments: 0, net: 0, netCost: 0,
+    }
     for (const r of monthly) {
       if (!inRange(r.month)) continue
-      monthTotals[r.month] = (monthTotals[r.month] || 0) + (Number(r.total) || 0)
-      catTotals[r.category] = (catTotals[r.category] || 0) + (Number(r.total) || 0)
+      const net = Number(r.net_spend ?? r.total) || 0
+      const gross = Number(r.gross_spend ?? r.total) || 0
+      const value = spendMode === 'gross' ? gross : net
+      monthTotals[r.month] = (monthTotals[r.month] || 0) + value
+      catTotals[r.category] = (catTotals[r.category] || 0) + value
+      breakdown.gross += gross
+      breakdown.refunds += Number(r.refunds) || 0
+      breakdown.cashback += Number(r.cashback) || 0
+      breakdown.reversals += Number(r.reversals) || 0
+      breakdown.fees += Number(r.fees) || 0
+      breakdown.interest += Number(r.interest) || 0
+      breakdown.payments += Number(r.payments) || 0
+      breakdown.net += net
+      breakdown.netCost += Number(r.net_cost ?? net) || 0
     }
+    for (const k of Object.keys(breakdown)) breakdown[k] = roundINR(breakdown[k])
     const monthList = Object.keys(monthTotals).sort()
     const rows = monthList.map((m, i) => {
       const total = roundINR(monthTotals[m])
@@ -229,8 +247,8 @@ export default function Overview() {
       .map(([name, value]) => ({ name, value: roundINR(value) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6)
-    return { income, total, n, monthlyAvg, savingsRate, top6, rows }
-  }, [monthly, fromMonth, toMonth, summary])
+    return { income, total, n, monthlyAvg, savingsRate, top6, rows, breakdown }
+  }, [monthly, fromMonth, toMonth, summary, spendMode])
 
   if (loading) return (<><PageHeader title="Overview" /><Loading /></>)
   if (error) return (<><PageHeader title="Overview" /><ErrorState message={error} onRetry={load} /></>)
@@ -271,14 +289,33 @@ export default function Overview() {
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
+        <div className="flex rounded-full border border-border p-0.5" role="group" aria-label="Gross or net spend">
+          {['net', 'gross'].map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={spendMode === mode}
+              onClick={() => setSpendMode(mode)}
+              className={`rounded-full px-3 py-1 font-sora text-xs capitalize transition-colors ${
+                spendMode === mode
+                  ? 'bg-accent/15 font-semibold text-accent'
+                  : 'text-muted hover:text-text'
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
+        </div>
       </PageHeader>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard
-          label="Total Spend"
+          label={spendMode === 'gross' ? 'Gross Spend' : 'Net Spend'}
           prefix="₹"
           value={formatINR(view.total)}
-          sub={`${plural(view.n, 'month')} selected`}
+          sub={spendMode === 'gross'
+            ? 'before refunds & cashback'
+            : 'debits − refunds − cashback − reversals'}
           accent="accent"
         />
         <StatCard
@@ -293,6 +330,20 @@ export default function Overview() {
           sub={`income ${formatRupee(view.income)}/mo`}
           accent={view.savingsRate >= 40 ? 'green' : view.savingsRate < 0 ? 'red' : 'text'}
         />
+      </div>
+
+      <div
+        className="mt-4 flex flex-wrap gap-x-5 gap-y-1.5 font-data text-xs text-muted"
+        aria-label="Spend breakdown for selected range"
+      >
+        <span>Gross <span className="text-text">{formatRupee(view.breakdown.gross)}</span></span>
+        <span>Refunds <span className="text-green">−{formatRupee(view.breakdown.refunds)}</span></span>
+        <span>Cashback <span className="text-green">−{formatRupee(view.breakdown.cashback)}</span></span>
+        <span>Reversals <span className="text-green">−{formatRupee(view.breakdown.reversals)}</span></span>
+        <span>Net <span className="text-text">{formatRupee(view.breakdown.net)}</span></span>
+        <span>Fees + interest <span className="text-text">{formatRupee(view.breakdown.fees + view.breakdown.interest)}</span></span>
+        <span>Net cost <span className="text-text">{formatRupee(view.breakdown.netCost)}</span></span>
+        <span>Payments (excluded) <span className="text-faint">{formatRupee(view.breakdown.payments)}</span></span>
       </div>
 
       {reconciliation && (
@@ -337,7 +388,7 @@ export default function Overview() {
         </Card>
       </div>
 
-      <Card title="Spend by Month" className="mt-6">
+      <Card title={spendMode === 'gross' ? 'Gross Spend by Month' : 'Net Spend by Month'} className="mt-6">
         <div className="max-h-80 overflow-auto">
           <table className="w-full min-w-[420px] border-collapse">
             <caption className="sr-only">Spend per month in the selected range</caption>

@@ -26,8 +26,20 @@ import pdfplumber
 
 try:
     from backend import categorizer
+    from backend.txn_types import (
+        aggregate as aggregate_types,
+        classify_transaction,
+        is_credit_type,
+        normalize_type,
+    )
 except ImportError:  # running from inside backend/
     import categorizer
+    from txn_types import (
+        aggregate as aggregate_types,
+        classify_transaction,
+        is_credit_type,
+        normalize_type,
+    )
 
 logger = logging.getLogger("spendlens.parser")
 
@@ -49,15 +61,14 @@ _DATE_RE = re.compile(DATE_PATTERN, re.IGNORECASE)
 # numbers / dates are not mistaken for amounts.
 _AMOUNT_TOKEN = re.compile(r'([\d,]+\.\d{1,2})\s*(DR|CR)?', re.IGNORECASE)
 
-# Rows that are never spends (payments, balances, summaries, reward lines).
+# Summary/balance rows that are never transactions. Payment, refund,
+# cashback, reversal, fee and interest rows ARE captured (typed) — they
+# are how net spend is computed — so they must not appear here.
 SKIP_KEYWORDS = [
-    "payment received", "payment recieved", "payment - thank", "payment thank",
     "opening balance", "closing balance", "total amount due", "minimum amount due",
-    "reward points", "previous balance", "available credit", "credit limit",
+    "reward points summary", "previous balance", "available credit", "credit limit",
     "statement summary", "amount due", "finance charge summary",
-    "petro surcharge waiver", "fuel surcharge waiver", "surcharge waiver",
-    "mer emi", "consolidated fcy markup", "rent surcharge fee",
-    "rent transaction fee", "renewal membership fee", "imps pmt", "online trf - pymt",
+    "mer emi", "consolidated fcy markup",
 ]
 
 # Bank detection markers, checked across the first 3 pages (upper-cased text).
@@ -84,8 +95,15 @@ DETECTION = {
     "Amazon ICICI":      ["AMAZON PAY ICICI", "AMAZON PAY ICICI BANK",
                           "AMAZON PAY CREDIT CARD", "AMAZONPAYCC@ICICIBANK"],
     "IndusInd":          ["INDUSIND BANK CREDIT CARD", "INDUSIND BANK"],
-    "Axis Horizon":      ["AXIS BANK HORIZON", "HORIZON CREDIT CARD"],
-    "Axis Amex":         ["AXIS BANK AMEX", "AXIS BANK"],
+    # Horizon One Glance statements may brand the card without the words
+    # "Axis Bank" adjacent to "Horizon"; the generic "AXIS BANK" marker
+    # below would otherwise swallow them as Amex. Filename hints (see
+    # detect_bank) cover statements whose header omits the card name.
+    "Axis Horizon":      ["AXIS BANK HORIZON", "AXIS HORIZON", "HORIZON CREDIT CARD",
+                          "HORIZON CREDIT", "HORIZON CARD", "YOUR HORIZON",
+                          "CARD NAME HORIZON", "HORIZON -", "HORIZON –"],
+    "Axis Amex":         ["AXIS BANK AMEX", "AMEX PRIVILEGE", "AMERICAN EXPRESS",
+                          "PRIVILEGE CREDIT CARD", "AXIS BANK"],
     "Standard Chartered Ultimate": ["STANDARD CHARTERED", "STANCHART",
                                     "ULTIMATE MASTERCARD", "SC.COM/IN"],
 }
@@ -177,11 +195,15 @@ def clean_idfc_description(raw):
 
 
 def dedup(transactions):
-    """Drop exact duplicate rows keyed on (date, description, amount)."""
+    """Drop exact duplicate rows keyed on (date, description, amount, type).
+
+    Type is part of the key: a purchase and its same-day refund share date,
+    description and amount but are opposite rows, not duplicates.
+    """
     seen = set()
     result = []
     for t in transactions:
-        key = (t["date"], t["description"], t["amount"])
+        key = (t["date"], t["description"], t["amount"], normalize_type(t))
         if key not in seen:
             seen.add(key)
             result.append(t)
@@ -211,6 +233,10 @@ def _find_amount(text):
     if not last:
         return 0.0, False, None
     amount, is_credit = parse_amount(last.group(0))
+    # Negative / parenthesised amounts are credits on layouts without CR.
+    before = (text or "")[:last.start()].rstrip()
+    if before.endswith(("-", "(")):
+        is_credit = True
     return amount, is_credit, last.span()
 
 
@@ -229,7 +255,7 @@ def _row_from_text(line, statement_year, clean_desc):
         return None
 
     amount, is_credit, span = _find_amount(line)
-    if span is None or amount == 0.0 or is_credit:
+    if span is None or amount == 0.0:
         return None
 
     # Description is whatever sits between the date and the amount.
@@ -238,9 +264,11 @@ def _row_from_text(line, statement_year, clean_desc):
     else:
         desc = (line[:dm.start()] + " " + line[span[1]:])
     desc = clean_desc(desc.strip(" -|\t"))
-    if not desc or "payment" in desc.lower():
+    if not desc:
         return None
-    return {"date": date, "description": desc, "amount": amount}
+    txn_type = classify_transaction(desc, is_credit)
+    return {"date": date, "description": desc, "amount": amount,
+            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}
 
 
 def _row_from_cells(cells, statement_year, clean_desc):
@@ -271,21 +299,32 @@ def _row_from_cells(cells, statement_year, clean_desc):
         if span is not None and a > 0.0:
             amount, is_credit, amt_idx = a, cr, i
             break
-    if amount == 0.0 or is_credit:
+    if amount == 0.0:
         return None
+    # Separate DR/CR column (common Axis layout): a standalone marker cell
+    # decides direction when the amount cell itself carries no suffix.
+    markers = {c.strip().upper() for c in text_cells}
+    if markers & {"CR", "CREDIT"}:
+        is_credit = True
+    elif markers & {"DR", "DEBIT"}:
+        is_credit = False
 
     # Description = the most alphabetic cell that isn't the date or amount cell.
     desc, best = "", -1
     for i, c in enumerate(text_cells):
         if i in (date_idx, amt_idx):
             continue
+        if c.strip().upper() in ("CR", "DR", "CREDIT", "DEBIT"):
+            continue
         alpha = sum(ch.isalpha() for ch in c)
         if alpha > best:
             best, desc = alpha, c
     desc = clean_desc(desc.strip())
-    if not desc or "payment" in desc.lower():
+    if not desc:
         return None
-    return {"date": date, "description": desc, "amount": amount}
+    txn_type = classify_transaction(desc, is_credit)
+    return {"date": date, "description": desc, "amount": amount,
+            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}
 
 
 def _parse_bank(pdf, card, statement_year, clean_desc):
@@ -342,8 +381,8 @@ def _parse_bank(pdf, card, statement_year, clean_desc):
 #   14/04/2026| 07:42 WWW MYNTRA COMGURGAON + 55 C 1,785.00 l
 # The ₹ glyph extracts as 'C'. The REWARDS column ("+ 55" / "- 55") sits just
 # before the amount. A '+' IMMEDIATELY before the amount (e.g. "+ C 14,000.00")
-# marks a CREDIT — payment, refund, earned cashback, or EMI reversal — and is
-# skipped. International rows show "<FCY> <amt> ... C <INR amt>"; requiring the
+# marks a CREDIT — payment, refund, earned cashback, or EMI reversal —
+# captured and typed so it can net against spend. International rows show "<FCY> <amt> ... C <INR amt>"; requiring the
 # 'C' glyph means we always capture the INR amount.
 _HDFC_DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})\s*\|?\s*(?:\d{1,2}:\d{2})?\s*(.*)$')
 _HDFC_AMOUNT_RE = re.compile(r'([+\-])?\s*[C₹]\s*([\d,]+\.\d{2})(?:\s+l)?\s*$', re.IGNORECASE)
@@ -353,16 +392,14 @@ _HDFC_STOP = [
     "rewards program points summary", "smart emi loan summary",
     "merchant emi loan summary", "cash back summary", "gst summary",
 ]
-# Defensive description-level skips (the '+' credit rule already catches these).
-_HDFC_SKIP = ["cc payment", "card payment"]
 
 
 def parse_hdfc(pdf, card, statement_year):
     """HDFC Diners Black / Swiggy: line-based, ₹-glyph ('C') amounts.
 
-    Skips credits (a '+' before the amount), stops before the rewards/EMI loan
-    summaries, and strips the time, rewards column and trailing PI bullet from
-    descriptions.
+    Credits (a '+' before the amount) are captured and typed; stops before
+    the rewards/EMI loan summaries, and strips the time, rewards column and
+    trailing PI bullet from descriptions.
     """
     rows = []
     stop = False
@@ -395,8 +432,7 @@ def parse_hdfc(pdf, card, statement_year):
             if not am:
                 continue
             sign, amount_str = am.group(1), am.group(2)
-            if sign == "+":
-                continue  # credit: payment / refund / cashback / EMI reversal
+            is_credit = sign == "+"
             amount = float(amount_str.replace(",", ""))
             if amount <= 0:
                 continue
@@ -409,21 +445,21 @@ def parse_hdfc(pdf, card, statement_year):
             desc = clean_description(before)
             if not desc:
                 continue
-            if any(k in desc.lower() for k in _HDFC_SKIP):
-                continue
-
+            txn_type = classify_transaction(desc, is_credit)
             rows.append({
                 "date": date,
                 "description": desc,
                 "raw_description": s,
                 "amount": amount,
                 "card": card,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
     return dedup(rows)
 
 
 # HDFC Year End statement: "DD-Mon-YYYY <desc> <amount> DR|CR <card no>".
-# DR/CR is a separate column (not an amount suffix); CR rows are skipped.
+# DR/CR is a separate column (not an amount suffix); CR rows are typed credits.
 _HDFC_YE_DATE_RE = re.compile(
     r'^(\d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{4})'
     r'\s+(.+?)\s+([\d,]+\.\d{2})\s+(DR|CR)',
@@ -449,8 +485,7 @@ def parse_hdfc_yearend(pdf, card, statement_year):
             if not m:
                 continue
             date_str, desc_raw, amount_str, dr_cr = m.groups()
-            if dr_cr.upper() == "CR":
-                continue
+            is_credit = dr_cr.upper() == "CR"
             if should_skip(desc_raw):
                 continue
             date = parse_date(date_str, statement_year)
@@ -462,12 +497,17 @@ def parse_hdfc_yearend(pdf, card, statement_year):
             desc = clean_description(re.sub(r'\s+[A-Z]{4,}$', '', desc_raw).strip())
             if not desc:
                 continue
+            # Classify on the raw description: cleanup strips trailing
+            # words (e.g. RECEIVED) that carry the payment signal.
+            txn_type = classify_transaction(desc_raw, is_credit)
             transactions.append({
                 "date": date,
                 "description": desc,
                 "raw_description": line.strip(),
                 "amount": amount,
                 "card": card,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
 
     # Override the card name based on the card number in the statement.
@@ -487,12 +527,13 @@ def parse_hsbc(pdf, card, statement_year):
     return _parse_bank(pdf, card, statement_year, clean_description)
 
 
-# Header/summary/credit keywords that must never be treated as IDFC spends.
+# Header/summary keywords that must never be treated as IDFC transactions.
+# Payment/fee/cashback wording is absent on purpose: those rows are typed.
 _IDFC_SKIP_KEYWORDS = [
-    "billdesk", "payment/dp", "opening balance", "closing balance",
+    "opening balance", "closing balance",
     "total amount", "minimum amount", "payments & other credits",
-    "purchases, emis", "reward", "emi", "available credit",
-    "statement period", "joining fee", "annual fee", "igst assessment",
+    "purchases, emis", "available credit",
+    "statement period",
     "interest rate", "congratulations", "please note", "card number",
     "relationship no", "transaction date", "transaction details",
     "share your credit", "refer this", "convert your", "apply now",
@@ -511,8 +552,8 @@ _IDFC_DATE_RE = re.compile(
 # An amount immediately followed by DR (debit) at the end of a line.
 _IDFC_AMOUNT_DR_RE = re.compile(r'([\d,]+\.\d{2})\s+DR\s*$', re.IGNORECASE)
 # An amount followed by DR or CR at the end of a line (any settled amount).
-_IDFC_AMOUNT_ANY_RE = re.compile(r'([\d,]+\.\d{2})\s+(?:DR|CR)\s*$', re.IGNORECASE)
-# A credit (CR) amount at the end of a line — skipped (payments, refunds, fees).
+_IDFC_AMOUNT_ANY_RE = re.compile(r'([\d,]+\.\d{2})\s+(DR|CR)\s*$', re.IGNORECASE)
+# A credit (CR) amount at the end of a line (payment/refund/cashback/reversal).
 _IDFC_AMOUNT_CR_RE = re.compile(r'([\d,]+\.\d{2})\s+CR\s*$', re.IGNORECASE)
 
 
@@ -528,11 +569,11 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
         FC/medplus/Paid v
 
     The anchor is the line carrying both a leading date and a trailing
-    ``amount DR``. When that anchor has no text between the date and the amount,
+    ``amount DR|CR``. When that anchor has no text between the date and the amount,
     its description is rebuilt from the buffered fragment(s) before it plus the
     continuation fragment(s) after it. Single-line rows
     (``20 Dec 25 SBT FILLING STATION Convert 4,259.68 DR``) are handled directly.
-    Credits (CR) and header/summary lines are skipped.
+    Credits (CR) are captured and typed; header/summary lines are skipped.
     """
     lines = [l.strip() for l in text.split("\n") if l.strip()]
     transactions = []
@@ -553,18 +594,12 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
             i += 1
             continue
 
-        # Credit line (payment, refund, fee waiver) — skip and reset fragments.
-        if _IDFC_AMOUNT_CR_RE.search(line):
-            pending = []
-            i += 1
-            continue
-
-        dr = _IDFC_AMOUNT_DR_RE.search(line)
+        dr = _IDFC_AMOUNT_ANY_RE.search(line)
         if dr:
             remainder = line[:dr.start()].strip()
             date_m = _IDFC_DATE_RE.match(remainder)
             if not date_m:
-                # Amount+DR with no leading date — not a usable row on its own.
+                # Amount+DR/CR with no leading date — not a usable row on its own.
                 pending = []
                 i += 1
                 continue
@@ -600,16 +635,15 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
 
             if amount <= 0 or not date or not desc:
                 continue
-            # Belt-and-braces: never let a payment/billdesk row through.
-            if any(kw in desc.lower() for kw in ("billdesk", "payment/dp")):
-                continue
-
+            txn_type = classify_transaction(desc, dr.group(2).upper() == "CR")
             transactions.append({
                 "date": date,
                 "description": desc,
                 "raw_description": " ".join(raw_lines) if raw_lines else line,
                 "amount": amount,
                 "card": card_name,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
             continue
 
@@ -666,19 +700,21 @@ def parse_idfc(pdf, card, statement_year):
 #   "Total Amount Due PAY NOW 4,184.00 3 May 2026 SREE KODANDARAMA SERV ... 4,184.12"
 # We search for "DD Mon YYYY <desc> <amount>" with the amount anchored at the end
 # (the trailing INR amount), ignoring any summary figure before the date.
-_RBL_TXN_RE = re.compile(r'(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})\s+(.+?)\s+([\d,]+\.\d{2})\s*$')
+_RBL_TXN_RE = re.compile(r'(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})\s+(.+?)\s+(-?[\d,]+\.\d{2})\s*(CR|DR)?\s*$', re.IGNORECASE)
 _RBL_START = "the month gone by"
 _RBL_STOP = ("eligible for emi", "your spending pattern", "look out for exclusive",
              "reward summary")
-_RBL_SKIP = ["payment received", "payment", "reversal", "refund",
-             "goods & service tax", "goods and service tax"]
+# No DR/CR marker on this layout: credit wording in the description (or a
+# negative/CR amount when present) decides direction.
+_RBL_CREDIT_WORDS = ("payment received", "payment", "reversal", "refund",
+                     "cashback", "cash back", "waiver", "credit")
 
 
 def parse_rbl(pdf, card, statement_year):
     """RBL IndianOil XTRA: parse only the 'THE MONTH GONE BY!' table.
 
-    Plain amounts (no DR/CR); credits are recognised by keyword. Zero-amount
-    and payment/credit rows are skipped.
+    Plain amounts (usually no DR/CR); credits are recognised by keyword,
+    sign or suffix and captured typed. Zero-amount rows are skipped.
     """
     rows = []
     in_txn = False
@@ -709,18 +745,28 @@ def parse_rbl(pdf, card, statement_year):
             date = parse_date(m.group(1), statement_year)
             if not date:
                 continue
-            amount = float(m.group(3).replace(",", ""))
+            amount = abs(float(m.group(3).replace(",", "")))
             if amount <= 0:
                 continue
             desc = clean_description(m.group(2))
-            if not desc or any(k in desc.lower() for k in _RBL_SKIP):
+            if not desc:
                 continue
+            marker = (m.group(4) or "").upper()
+            is_credit = (
+                marker == "CR"
+                or m.group(3).strip().startswith("-")
+                or (marker != "DR"
+                    and any(k in desc.lower() for k in _RBL_CREDIT_WORDS))
+            )
+            txn_type = classify_transaction(desc, is_credit)
             rows.append({
                 "date": date,
                 "description": desc,
                 "raw_description": s,
                 "amount": amount,
                 "card": card,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
     return dedup(rows)
 
@@ -767,7 +813,7 @@ def _indusind_desc(prefix):
 
 
 def parse_indusind(pdf, card, statement_year):
-    """IndusInd CRED RuPay: section-scoped, multi-line-aware. Skips CR rows."""
+    """IndusInd CRED RuPay: section-scoped, multi-line-aware. CR rows typed."""
     rows = []
     in_txn = False
     buffer = []
@@ -812,34 +858,35 @@ def parse_indusind(pdf, card, statement_year):
             prefix = combined[dm.end():term.start()] if dm else combined[:term.start()]
             desc = _indusind_desc(prefix)
             buffer = []
-            if drcr == "CR" or amount <= 0 or not date or not desc:
+            if amount <= 0 or not date or not desc:
                 continue
+            txn_type = classify_transaction(desc, drcr == "CR")
             rows.append({
                 "date": date,
                 "description": desc,
                 "raw_description": combined,
                 "amount": amount,
                 "card": card,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
     return dedup(rows)
 
 
-# Header/footer/payment lines that are never spends in a SC statement.
+# Header/footer lines that are never transactions in a SC statement.
 _SC_SKIP_KEYWORDS = [
     "rewards points summary", "previous balance", "payments/credits",
     "total payment due", "minimum payment due", "statement date",
     "statement period", "payment due date", "credit limit", "cash limit",
-    "bill desk payment", "cidnum",  # payment reference
     "making only the minimum", "disclaimer", "most important terms",
     "date description",  # header row
-    "igst",  # tax line (e.g. 'IGST @ 18.00%')
 ]
 
 # Merchant-prefix noise to strip from SC descriptions (longest/most specific first).
 _SC_PREFIXES = ["PAY*", "RAZ*", "CAS*", "PHP*", "IAP ", "WWW "]
 
 # A SC transaction line: 6-digit date + description + trailing INR amount.
-_SC_ROW_RE = re.compile(r'^(\d{6})\s+(.+?)\s+([\d,]+\.\d{2})\s*$')
+_SC_ROW_RE = re.compile(r'^(\d{6})\s+(.+?)\s+(-?[\d,]+\.\d{2})\s*(CR|DR)?\s*$', re.IGNORECASE)
 
 
 def _parse_stanchart_date(raw):
@@ -886,7 +933,7 @@ def parse_stanchart(pdf, card, statement_year):
     Two-pass over all lines: phase 1 extracts transactions (attributing each to
     the active sub-card number), phase 2 reads the REWARDS POINTS SUMMARY table.
     Returns ``(transactions, rewards_list)`` where rewards_list has one entry per
-    sub-card. INR (last) amount; CR rows skipped.
+    sub-card. INR (last) amount; CR rows captured and typed.
     """
     transactions = []
     rewards_list = []
@@ -935,14 +982,11 @@ def parse_stanchart(pdf, card, statement_year):
 
         if any(kw in line_lower for kw in _SC_SKIP_KEYWORDS):
             continue
-        # Skip credits / payments / cashbacks (amount ends in CR).
-        if re.search(r'\bCR\s*$', line):
-            continue
 
         m = _SC_ROW_RE.match(line)
         if not m:
             continue
-        date_str, desc_raw, amount_str = m.groups()
+        date_str, desc_raw, amount_str, marker = m.groups()
 
         date = _parse_stanchart_date(date_str)
         if not date:
@@ -962,14 +1006,11 @@ def parse_stanchart(pdf, card, statement_year):
         if not desc or re.match(r'^\d+$', desc):
             continue
 
-        amount, is_credit = parse_amount(amount_str)
-        if is_credit or amount <= 0:
+        amount = abs(float(amount_str.replace(",", "")))
+        if amount <= 0:
             continue
-
-        # Belt-and-braces: drop known non-spend rows by description.
-        if any(kw in desc.lower() for kw in ("bill desk", "cidnum", "fuel surcharge reversal")):
-            continue
-
+        is_credit = (marker or "").upper() == "CR" or amount_str.strip().startswith("-")
+        txn_type = classify_transaction(desc, is_credit)
         transactions.append({
             "date": date,
             "description": desc,
@@ -977,6 +1018,8 @@ def parse_stanchart(pdf, card, statement_year):
             "amount": amount,
             "card": card,
             "card_number": current_card_number,
+            "txn_type": txn_type,
+            "is_credit": is_credit_type(txn_type),
         })
 
     return dedup(transactions), rewards_list
@@ -990,9 +1033,8 @@ def parse_stanchart(pdf, card, statement_year):
 _ICICI_DATE_RE = re.compile(r'(\d{2}/\d{2}/\d{4})\s+(\d{10,13})\s*(.*)')
 _ICICI_AMOUNT_RE = re.compile(r'([\d,]+\.\d{2})\s*(CR)?\s*$', re.IGNORECASE)
 _ICICI_SKIP = [
-    "payment received", "payment recieved", "bbps payment",
-    "opening balance", "closing balance", "reward", "credit limit",
-    "available credit", "statement", "minimum amount", "total amount",
+    "opening balance", "closing balance", "credit limit",
+    "available credit", "minimum amount", "total amount",
     "international spends", "credit summary", "earnings",
 ]
 
@@ -1011,7 +1053,7 @@ def parse_icici(pdf, card, statement_year):
 
     ICICI table layout: Date | SerNo(11-13 digits) | Description (wraps to
     next line with 'IN' suffix noise) | Reward Pts | Intl Amt | Amount
-    Credits end with ' CR' and are skipped. Debits have no suffix.
+    Credits end with ' CR' and are captured typed. Debits have no suffix.
     """
     transactions = []
     full_lines = []
@@ -1075,23 +1117,104 @@ def parse_icici(pdf, card, statement_year):
 
         desc = clean_description(" ".join(p for p in desc_parts if p))
 
-        if is_credit or amount <= 0:
+        if amount <= 0:
             i += 1
             continue
         if any(kw in desc.lower() for kw in _ICICI_SKIP):
             i += 1
             continue
         if date and desc:
+            txn_type = classify_transaction(desc, is_credit)
             transactions.append({
                 "date": date,
                 "description": desc,
                 "raw_description": line,
                 "amount": amount,
                 "card": card,
+                "txn_type": txn_type,
+                "is_credit": is_credit_type(txn_type),
             })
         i += 1
 
     return dedup(transactions)
+
+
+# Axis (Horizon One Glance / Amex Privilege). Layouts seen in the wild:
+#   05/04/2026 06/04/2026 MERCHANT NAME 1,234.00 Dr
+#   05 Apr 2026 MERCHANT NAME 1,234.00 CR
+#   05-04-2026 MERCHANT NAME -500.00
+# i.e. an optional posting date, a single amount column and direction in a
+# separate DR/CR column (or a sign). The generic parser labelled every Axis
+# file Amex because detection fell through to the bare "AXIS BANK" marker;
+# detection now separates Horizon first (see DETECTION / detect_bank).
+_AXIS_DATE = (
+    r"(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
+    r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\s-]\d{2,4})"
+)
+_AXIS_ROW_RE = re.compile(
+    r"^(" + _AXIS_DATE + r")\s+"
+    r"(?:(" + _AXIS_DATE + r")\s+)?"
+    r"(.+?)\s+"
+    r"(?:₹|Rs\.?|INR)?\s*(-?[\d,]+\.\d{2})\s*(DR|CR)?"
+    r"(?:\s+[\d,]+\.\d{2}\s*(?:DR|CR)?)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_axis_lines(text, card, statement_year=None):
+    rows = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or should_skip(line):
+            continue
+        low = line.lower()
+        if "transaction" in low and "description" in low and "amount" in low:
+            continue  # column header
+        m = _AXIS_ROW_RE.match(line)
+        if not m:
+            continue
+        date = parse_date(m.group(1), statement_year)
+        if not date:
+            continue
+        desc = clean_description(m.group(3))
+        # Drop trailing reference numbers the layout appends to merchants.
+        desc = re.sub(r"\s+\d{8,}\s*$", "", desc).strip()
+        if not desc or _is_noise_desc(desc):
+            continue
+        amount = abs(float(m.group(4).replace(",", "")))
+        if amount <= 0:
+            continue
+        marker = (m.group(5) or "").upper()
+        is_credit = marker == "CR" or m.group(4).strip().startswith("-")
+        txn_type = classify_transaction(desc, is_credit)
+        rows.append({
+            "date": date,
+            "description": desc,
+            "raw_description": line,
+            "amount": amount,
+            "card": card,
+            "txn_type": txn_type,
+            "is_credit": is_credit_type(txn_type),
+        })
+    return rows
+
+
+def parse_axis(pdf, card, statement_year):
+    """Axis Horizon / Amex: dedicated line parser, generic strategies as backup."""
+    text = ""
+    for page in pdf.pages:
+        try:
+            text += (page.extract_text() or "") + "\n"
+        except Exception as exc:
+            logger.debug("%s: text extraction failed on a page: %s", card, exc)
+    rows = _parse_axis_lines(text, card, statement_year)
+    if rows:
+        return dedup(rows)
+    # Fall back to table/text generic extraction, relabelled to this card.
+    generic = _parse_bank(pdf, card, statement_year, clean_description)
+    for r in generic:
+        r.setdefault("card", card)
+    return dedup(generic)
 
 
 def parse_generic(pdf, card, statement_year):
@@ -1109,8 +1232,8 @@ CARD_PARSER = {
     "RBL IndianOil": parse_rbl,
     "Amazon ICICI": parse_icici,
     "IndusInd": parse_indusind,
-    "Axis Horizon": parse_generic,
-    "Axis Amex": parse_generic,
+    "Axis Horizon": parse_axis,
+    "Axis Amex": parse_axis,
     "Standard Chartered Ultimate": parse_stanchart,
 }
 
@@ -1471,6 +1594,10 @@ def extract_statement_summary(text, card=None):
     month_source = period_end or statement_date
     return {
         "card": card,
+        "no_transactions_text": bool(re.search(
+            r"no\s+(?:transactions?|purchases?|activity)\b"
+            r"|there\s+(?:are|were)\s+no\s+transactions?",
+            text, re.IGNORECASE)),
         "total_due": total_due,
         "minimum_due": minimum_due,
         "due_date": due_date,
@@ -1481,23 +1608,42 @@ def extract_statement_summary(text, card=None):
     }
 
 
+def diagnose_empty_statement(summary, transactions):
+    """Explain a 0-transaction parse: genuinely empty vs likely parser miss.
+
+    Returns "" when transactions were found, else one of:
+    ``zero_total_due`` / ``no_transactions_text`` (genuinely empty),
+    ``parser_miss_suspected`` (money is due but no rows were extracted),
+    ``unknown_empty`` (no header total to judge by).
+    """
+    if transactions:
+        return ""
+    summary = summary or {}
+    if summary.get("no_transactions_text"):
+        return "no_transactions_text"
+    total_due = summary.get("total_due")
+    if total_due is not None:
+        return "zero_total_due" if float(total_due) == 0 else "parser_miss_suspected"
+    return "unknown_empty"
+
+
 def build_statement_record(summary, transactions, card=None, source_file=None):
     """Combine an extracted summary with parsed transactions + reconciliation.
 
-    ``parsed_total`` is the sum of parsed debit amounts. Reconciliation is
-    informative, not a hard assertion: a statement's total due also reflects
-    the previous balance, payments and credits, so parsed spend can
-    legitimately differ. Status is ``ok`` when the difference is within
-    max(₹100, 2% of total due), ``warn`` when it is larger (worth a manual
-    look — a missed page/layout change usually shows up here), and
-    ``unknown`` when no total due could be extracted.
+    ``parsed_total`` is parsed net cost (net spend + fees + interest;
+    payments excluded). Reconciliation is informative, not a hard
+    assertion: a statement's total due also reflects the previous balance
+    and payments, so parsed cost can legitimately differ. Status is
+    ``ok`` when the difference is within max(₹100, 2% of total due),
+    ``warn`` when it is larger, ``unknown`` when no total due was found.
+    A 0-transaction statement also carries ``empty_reason`` (see
+    diagnose_empty_statement) so a genuinely empty month is not reported
+    like a parser failure.
     """
     summary = summary or {}
     txns = transactions or []
-    parsed_total = round(float(sum(
-        -(t.get("amount") or 0) if t.get("is_credit") else (t.get("amount") or 0)
-        for t in txns
-    )), 2)
+    totals = aggregate_types(txns)
+    parsed_total = round(totals["net_cost"], 2)
     total_due = summary.get("total_due")
     if total_due is None:
         status, difference, coverage = "unknown", None, None
@@ -1523,10 +1669,21 @@ def build_statement_record(summary, transactions, card=None, source_file=None):
         "minimum_due": summary.get("minimum_due"),
         "due_date": summary.get("due_date"),
         "parsed_total": parsed_total,
+        "parsed_gross": round(totals["gross_spend"], 2),
+        "parsed_credits": round(totals["credits"], 2),
+        "parsed_refunds": round(totals["refunds"], 2),
+        "parsed_cashback": round(totals["cashback"], 2),
+        "parsed_reversals": round(totals["reversals"], 2),
+        "parsed_fees": round(totals["fees"], 2),
+        "parsed_interest": round(totals["interest"], 2),
+        "parsed_payments": round(totals["payments"], 2),
+        "parsed_net_spend": round(totals["net_spend"], 2),
+        "parsed_net_cost": parsed_total,
         "txn_count": len(txns),
         "difference": difference,
         "coverage_pct": coverage,
         "status": status,
+        "empty_reason": diagnose_empty_statement(summary, txns),
     }
 
 
@@ -1572,13 +1729,52 @@ def detect_card_from_text(text):
     return ""
 
 
+def _card_hint_from_filename(pdf_path):
+    """Card hint from a fetcher-style filename, or "".
+
+    Statement headers do not always name the card variant (Axis One Glance
+    files can fall through to the generic Axis marker and be mislabelled).
+    The fetcher names files ``<bank>_<card-slug>_<date>_...``; that slug is
+    a reliable tiebreaker when header detection is generic or empty. An
+    explicit header match for a different card always wins over the hint.
+    """
+    name = os.path.basename(str(pdf_path)).lower()
+    if "horizon" in name:
+        return "Axis Horizon"
+    if "amex" in name or "privilege" in name:
+        return "Axis Amex"
+    return ""
+
+
+def _resolve_card_hint(card, text, hint):
+    """Filename slug breaks ties only for generic/empty header detection.
+
+    The generic Axis fallback ("AXIS BANK" marker) is exactly where
+    Horizon One Glance files used to land, mislabelled as Amex. An
+    explicit Amex/Privilege header still wins over a filename hint.
+    """
+    if hint == "Axis Horizon" and card in ("", "Axis Amex"):
+        explicit_amex = any(
+            marker in (text or "").upper()
+            for marker in ("AXIS BANK AMEX", "AMEX PRIVILEGE",
+                           "AMERICAN EXPRESS", "PRIVILEGE CREDIT CARD")
+        )
+        if not explicit_amex:
+            return hint
+    if hint and not card:
+        return hint
+    return card
+
+
 def detect_bank(pdf_path):
     """Detect the card from the first 3 pages. Returns "" if unrecognized."""
     text = ""
     with pdfplumber.open(pdf_path) as pdf:
         for page in pdf.pages[:3]:  # check first 3 pages
             text += (page.extract_text() or "")
-    return detect_card_from_text(text)
+    card = detect_card_from_text(text)
+    hint = _card_hint_from_filename(pdf_path)
+    return _resolve_card_hint(card, text, hint)
 
 
 def detect_and_parse(pdf_path):
@@ -1593,7 +1789,8 @@ def detect_and_parse(pdf_path):
     card = detect_bank(pdf_path)
     if not card:
         logger.error("Bank format not recognized: %s", os.path.basename(pdf_path))
-        return {"transactions": [], "rewards": None, "statement": None, "card": ""}
+        return {"transactions": [], "rewards": None, "statement": None,
+                "card": "", "empty_reason": "unrecognized_format"}
 
     with pdfplumber.open(pdf_path) as pdf:
         head = ""
@@ -1620,18 +1817,34 @@ def detect_and_parse(pdf_path):
         desc = r["description"]
         if _is_noise_desc(desc):  # drop balances, statement dates, 'Convert' flags
             continue
+        txn_type = normalize_type(r)
         cat = categorizer.categorize(desc)
+        category, confidence = cat["category"], cat["confidence"]
+        if txn_type == "payment":
+            category, confidence = "Payments", 1.0
+        elif txn_type == "cashback":
+            category, confidence = "Cashback", 1.0
+        elif txn_type in ("fee", "interest"):
+            category, confidence = "Fees & Charges", 1.0
+        elif txn_type == "reversal" and confidence == 0.0:
+            category, confidence = "Refunds", 1.0
+        elif txn_type == "refund" and confidence == 0.0:
+            # Unmatched merchant credit: its own bucket until aggregation
+            # matches it to the original purchase category.
+            category, confidence = "Refunds", 0.0
         txns.append({
             "date": r["date"],
             "description": desc,
             "raw_description": r.get("raw_description", desc),
-            "amount": r["amount"],
+            "amount": abs(float(r["amount"] or 0)),
             "card": r.get("card", card),  # honor parser-inferred card (e.g. HDFC Year End)
-            "category": cat["category"],
-            "confidence": cat["confidence"],
+            "category": category,
+            "confidence": confidence,
             "suggested_category": "",
             "source_file": source_file,
             "card_number": r.get("card_number", ""),
+            "txn_type": txn_type,
+            "is_credit": is_credit_type(txn_type),
         })
 
     # Reward points (never fails the parse). SC combines its per-sub-card rows
@@ -1667,7 +1880,8 @@ def detect_and_parse(pdf_path):
                                        source_file=source_file)
 
     return {"transactions": txns, "rewards": rewards,
-            "statement": statement, "card": card}
+            "statement": statement, "card": card,
+            "empty_reason": statement.get("empty_reason", "")}
 
 
 def parse_file(pdf_path):
@@ -1678,7 +1892,7 @@ def parse_file(pdf_path):
     """
     source_file = os.path.basename(pdf_path)
     result = {"ok": False, "card": None, "transactions": [], "rewards": None,
-              "statement": None, "error": None}
+              "statement": None, "error": None, "empty_reason": ""}
     try:
         parsed = detect_and_parse(pdf_path)
         txns = parsed["transactions"]
@@ -1687,6 +1901,7 @@ def parse_file(pdf_path):
         result["statement"] = parsed.get("statement")
         result["card"] = (txns[0]["card"] if txns
                           else (parsed.get("card") or detect_bank(pdf_path) or None))
+        result["empty_reason"] = parsed.get("empty_reason", "")
         result["ok"] = True
     except Exception as exc:  # never crash the batch on one file
         result["error"] = str(exc)

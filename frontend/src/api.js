@@ -49,6 +49,9 @@ export const CATEGORY_COLORS = {
   Rent: '#e879f9',
   Jewellery: '#eab308',
   'Fees & Charges': '#f87171',
+  Refunds: '#34d399',
+  Cashback: '#4ade80',
+  Payments: '#64748b',
   Miscellaneous: '#94a3b8',
 }
 
@@ -57,7 +60,8 @@ export const CATEGORIES = [
   'Fuel', 'Groceries', 'Food Delivery', 'Food & Dining', 'Medical', 'Education',
   'Shopping', 'Jewellery', 'Health & Wellness', 'Transport', 'Travel', 'Bills & Utilities',
   'Subscriptions', 'Personal Care', 'Household Help', 'Entertainment', 'Kids',
-  'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'Miscellaneous',
+  'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'Refunds', 'Cashback',
+  'Payments', 'Miscellaneous',
 ]
 
 export const PALETTE = [
@@ -188,4 +192,46 @@ export function daysUntil(value) {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   return Math.round((target - today) / 86400000)
+}
+
+/* Transaction types: amount is always positive; type carries direction.
+   Net spend = debits - refunds - cashback - reversals. Fees/interest are
+   net-cost only; payments are never spend. */
+export const TXN_TYPES = [
+  { key: 'debit', label: 'Purchase' },
+  { key: 'refund', label: 'Refund' },
+  { key: 'cashback', label: 'Cashback' },
+  { key: 'reversal', label: 'Reversal' },
+  { key: 'fee', label: 'Fee' },
+  { key: 'interest', label: 'Interest' },
+  { key: 'payment', label: 'Payment' },
+]
+
+export function txnType(t) {
+  return t?.txn_type || (t?.is_credit ? 'refund' : 'debit')
+}
+
+export function txnTypeLabel(t) {
+  const found = TXN_TYPES.find((x) => x.key === txnType(t))
+  return found ? found.label : 'Purchase'
+}
+
+/** Signed contribution to net spend (credits negative, fee/payment 0). */
+export function signedAmount(t) {
+  if (t && Number.isFinite(Number(t.signed_amount))) return Number(t.signed_amount)
+  const amount = Math.abs(Number(t?.amount) || 0)
+  const type = txnType(t)
+  if (type === 'debit') return amount
+  if (type === 'refund' || type === 'cashback' || type === 'reversal') return -amount
+  return 0
+}
+
+/** Display amount with sign: credits show as -₹x, payments as ₹x (settled). */
+export function formatSignedRupee(t) {
+  const type = txnType(t)
+  const amount = Math.abs(Number(t?.amount) || 0)
+  if (type === 'refund' || type === 'cashback' || type === 'reversal') {
+    return formatRupee(-amount)
+  }
+  return formatRupee(amount)
 }

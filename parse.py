@@ -9,6 +9,7 @@ Usage:
     python parse.py --folder ./data/statements
     python parse.py --folder ./data/statements --income 100000
     python parse.py --folder ./data/statements --clear
+    python parse.py --folder ./data/statements --force
     python parse.py --folder ./data/statements --verbose
     python parse.py --folder ./data/statements --workers 8
 """
@@ -43,6 +44,7 @@ except Exception:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from backend import db, parser, ai, categorizer  # noqa: E402
+from backend.txn_types import aggregate as aggregate_types  # noqa: E402
 
 VERSION = "1.1"
 
@@ -121,7 +123,9 @@ def parse_all(files, workers=None):
                         tag = " +rewards" if rewards else ""
                         print(f"✓ {len(txns)} txns [{txns[0].get('card', 'unknown')}]{tag}")
                     else:
-                        print("⚠ 0 txns")
+                        reason = (res or {}).get("empty_reason") or "unknown_empty"
+                        card = (res or {}).get("card") or "unknown"
+                        print(f"⚠ 0 txns [{card}] ({reason})")
                 except Exception as e:
                     results[filepath] = None
                     print(f"✗ FAILED: {e}")
@@ -153,11 +157,13 @@ def insert_file_atomic(txns):
 
 
 def _count_category(category):
-    """Count transactions currently in a category (read-only DB query)."""
+    """Count reviewable transactions in a category (debits/refunds only)."""
     conn = db.connect()
     try:
         cur = conn.execute(
-            "SELECT COUNT(*) AS c FROM transactions WHERE category = ?", (category,)
+            "SELECT COUNT(*) AS c FROM transactions WHERE category = ? "
+            "AND COALESCE(txn_type, 'debit') IN ('debit', 'refund')",
+            (category,),
         )
         return cur.fetchone()["c"]
     finally:
@@ -212,18 +218,23 @@ def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=
                       f"₹{stmt.get('total_due', 0):,.0f} ({coverage_txt}) — "
                       f"check for missed pages or a previous balance")
 
-    # Per-card breakdown.
+    # Per-card breakdown: gross, credits netted, net spend, fees/payments.
     if ok:
-        print("\nBy card:")
-        card_totals = {}
+        print("\nBy card (net = debits - refunds - cashback - reversals):")
+        by_card = {}
         for _, res in ok:
             for t in _result_txns(res):
-                card = t.get("card", "Unknown")
-                card_totals.setdefault(card, {"count": 0, "amount": 0.0})
-                card_totals[card]["count"] += 1
-                card_totals[card]["amount"] += t["amount"]
-        for card, data in sorted(card_totals.items()):
-            print(f"  {card:<28} {data['count']:>4} txns   ₹{data['amount']:>12,.0f}")
+                by_card.setdefault(t.get("card", "Unknown"), []).append(t)
+        for card in sorted(by_card):
+            totals = aggregate_types(by_card[card])
+            print(
+                f"  {card:<28} {totals['count']:>4} txns   "
+                f"gross ₹{totals['gross_spend']:>12,.0f}   "
+                f"credits -₹{totals['credits']:>10,.0f}   "
+                f"net ₹{totals['net_spend']:>12,.0f}   "
+                f"fees+interest ₹{totals['fees'] + totals['interest']:>8,.0f}   "
+                f"payments ₹{totals['payments']:>10,.0f}"
+            )
 
     # Date range across everything parsed this run.
     all_dates = [t["date"] for _, res in ok for t in _result_txns(res) if t.get("date")]
@@ -236,11 +247,22 @@ def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=
         for s in skipped_files:
             print(f"   {s}")
 
-    # Files that parsed but yielded nothing — likely an unseen layout.
+    # Files that parsed but yielded nothing: genuinely empty months are
+    # separated from suspected parser misses (money due, no rows found).
     if empty:
-        print("\n⚠  These files parsed but found 0 transactions — check manually:")
-        for f, _ in empty:
-            print(f"   {Path(f).name}")
+        genuine = [(f, r) for f, r in empty
+                   if (r or {}).get("empty_reason") in
+                   ("zero_total_due", "no_transactions_text")]
+        suspect = [(f, r) for f, r in empty if (f, r) not in genuine]
+        if genuine:
+            print("\nℹ️  Genuinely empty statements (no transactions / zero due):")
+            for f, r in genuine:
+                print(f"   {Path(f).name} ({r.get('empty_reason')})")
+        if suspect:
+            print("\n⚠  These files parsed but found 0 transactions — check manually:")
+            for f, r in suspect:
+                reason = (r or {}).get("empty_reason") or "unknown_empty"
+                print(f"   {Path(f).name} ({reason})")
 
     if failed:
         print("\n✗  These files failed to parse:")
@@ -294,7 +316,12 @@ def main():
     ap.add_argument("--income", type=float, default=None,
                     help="Set monthly income (saved to DB settings)")
     ap.add_argument("--clear", action="store_true",
-                    help="Wipe all existing transactions before parsing")
+                    help="Wipe all existing transactions before parsing "
+                         "(clean rebuild; recommended after parser label fixes)")
+    ap.add_argument("--force", action="store_true",
+                    help="Re-parse already-parsed files too. Fingerprint "
+                         "dedupe skips known rows and only adds newly "
+                         "captured ones (e.g. credits after an upgrade)")
     ap.add_argument("--verbose", action="store_true",
                     help="Enable DEBUG logging (shows which extraction strategy won)")
     ap.add_argument("--workers", type=int, default=None,
@@ -337,7 +364,7 @@ def main():
     to_parse, skipped_db = [], []
     for f in valid:
         name = Path(f).name
-        if not args.clear and db.source_already_parsed(name):
+        if not args.clear and not args.force and db.source_already_parsed(name):
             print(f"→ {name} already parsed, skipping")
             skipped_db.append(name)
         else:

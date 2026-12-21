@@ -1,5 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { api, formatRupee, formatPct, formatMonth, plural, roundINR, sumRounded } from '../api'
+import {
+  api, formatRupee, formatSignedRupee, signedAmount, txnTypeLabel,
+  formatPct, formatMonth, plural, roundINR, sumRounded,
+} from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
   thClass, tdClass, rowClass,
@@ -78,8 +81,13 @@ export default function Categories() {
       const prev = last ? allMonths[allMonths.indexOf(last) - 1] : undefined
       const scope = new Set(monthsInScope)
       const totals = {}
+      const extras = {}
       for (const r of monthly) {
-        if (scope.has(r.month)) totals[r.category] = (totals[r.category] || 0) + r.total
+        if (!scope.has(r.month)) continue
+        totals[r.category] = (totals[r.category] || 0) + r.total
+        const e = extras[r.category] || (extras[r.category] = { gross: 0, refunds: 0 })
+        e.gross += Number(r.gross_spend) || 0
+        e.refunds += Number(r.refunds) || 0
       }
       const grand = Object.values(totals).reduce((a, b) => a + b, 0) || 1
       const incomeBase = income * (monthsInScope.length || 1)
@@ -91,6 +99,8 @@ export default function Categories() {
           if (prev) mom = pv > 0 ? ((cur - pv) / pv) * 100 : cur > 0 ? 100 : 0
           return {
             category,
+            gross_spend: Math.round((extras[category]?.gross || 0) * 100) / 100,
+            refunds: Math.round((extras[category]?.refunds || 0) * 100) / 100,
             total: Math.round(total * 100) / 100,
             pct_of_total: Math.round((total / grand) * 1000) / 10,
             pct_of_income: incomeBase ? Math.round((total / incomeBase) * 1000) / 10 : 0,
@@ -145,7 +155,7 @@ export default function Categories() {
   if (!apiCats.length) return (<><PageHeader title="Categories" /><EmptyState /></>)
 
   // Rounded once here so donut, rows and the footer total all agree.
-  const donut = sorted.slice(0, 8).map((c) => ({ name: c.category, value: roundINR(c.total) }))
+  const donut = sorted.filter((c) => c.total > 0).slice(0, 8).map((c) => ({ name: c.category, value: roundINR(c.total) }))
   const breakdownTotal = sumRounded(sorted.map((c) => c.total))
 
   const toggleSort = (key) => {
@@ -255,7 +265,7 @@ export default function Categories() {
               <tbody>
                 {sorted.map((c) => {
                   const isOpen = expanded === c.category
-                  const txnSum = sumRounded(catTxns.map((t) => t.amount))
+                  const txnSum = sumRounded(catTxns.map((t) => signedAmount(t)))
                   return (
                     <Fragment key={c.category}>
                       <tr
@@ -267,7 +277,14 @@ export default function Categories() {
                           <span aria-hidden="true" className={`mr-2 inline-block text-[10px] text-faint transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}>▶</span>
                           {c.category}
                         </td>
-                        <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>{formatRupee(c.total)}</td>
+                        <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
+                          {formatRupee(c.total)}
+                          {c.refunds > 0 && (
+                            <span className="block font-data text-[11px] font-normal text-green">
+                              −{formatRupee(c.refunds)} refunds
+                            </span>
+                          )}
+                        </td>
                         <td className={`${tdClass} text-right text-muted`}>{formatPct(c.pct_of_total)}</td>
                         <td className={`${tdClass} text-right text-muted`}>{formatPct(c.pct_of_income)}</td>
                         <td className={`${tdClass} text-right`}>
@@ -298,6 +315,7 @@ export default function Categories() {
                                         <tr className="sticky top-0 border-b border-border bg-card">
                                           <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Date</th>
                                           <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Description</th>
+                                          <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Type</th>
                                           <th className="px-3 py-1.5 text-right text-xs uppercase tracking-wider text-muted">Amount</th>
                                         </tr>
                                       </thead>
@@ -306,12 +324,13 @@ export default function Categories() {
                                           <tr key={t.id} className="border-b border-border/40">
                                             <td className="px-3 py-1.5 font-data text-xs text-muted">{t.date}</td>
                                             <td className="px-3 py-1.5 font-sora text-xs text-text">{t.description}</td>
-                                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-data text-xs text-text">{formatRupee(t.amount)}</td>
+                                            <td className="px-3 py-1.5 font-data text-xs text-muted">{txnTypeLabel(t)}</td>
+                                            <td className={`whitespace-nowrap px-3 py-1.5 text-right font-data text-xs ${signedAmount(t) < 0 ? 'text-green' : 'text-text'}`}>{formatSignedRupee(t)}</td>
                                           </tr>
                                         ))}
                                         {catTxns.length === 0 && (
                                           <tr>
-                                            <td colSpan={3} className="px-3 py-4 text-center font-data text-xs text-muted">
+                                            <td colSpan={4} className="px-3 py-4 text-center font-data text-xs text-muted">
                                               No transactions found.
                                             </td>
                                           </tr>

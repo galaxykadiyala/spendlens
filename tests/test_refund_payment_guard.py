@@ -108,8 +108,9 @@ def test_api_summary_audit_and_unmatched_list(fresh_db):
     assert summary["net_spend"] == 9000.0
     assert summary["unmatched_credits"][0]["description"] == "MYSTERY CREDIT"
     audit = summary["credit_audit_by_month"]["2026-05"]
-    assert audit == {"refunds_netted": 1000.0, "payments_excluded": 9000.0,
-                     "unmatched_credits": 700.0,
-                     "unmatched_credit_count": 1}
+    assert audit["refunds_netted"] == 1000.0
+    assert audit["payments_excluded"] == 9000.0
+    assert audit["unmatched_credits"] == 700.0
+    assert audit["unmatched_credit_count"] == 1
     monthly = {(r["month"], r["category"]): r for r in main.get_monthly()}
     assert sum(r["unmatched_credits"] for r in monthly.values()) == 700.0

@@ -25,10 +25,11 @@ from datetime import datetime
 
 TXN_TYPES = (
     "debit", "refund", "cashback", "reversal", "fee", "interest", "payment",
-    "unmatched_credit",
+    "unmatched_credit", "duplicate_credit",
 )
 CREDIT_TYPES = frozenset(
-    {"refund", "cashback", "reversal", "payment", "unmatched_credit"})
+    {"refund", "cashback", "reversal", "payment", "unmatched_credit",
+     "duplicate_credit"})
 # Credits that reduce spend (payments settle the bill; they are not spend).
 SPEND_CREDIT_TYPES = frozenset({"refund", "cashback", "reversal"})
 
@@ -296,6 +297,35 @@ def _merchant_key(description):
     return " ".join(w for w in text.split() if w not in drop and not w.isdigit())
 
 
+def _merchant_tokens(key):
+    stop = {"the", "and", "for", "india", "in", "pvt", "private", "ltd",
+            "limited", "services", "service", "online", "payment", "payments"}
+    tokens = []
+    for token in re.findall(r"[a-z0-9]+", str(key or "").lower()):
+        if token in stop or token.isdigit():
+            continue
+        if len(token) > 3 and token.endswith("ies"):
+            token = token[:-3] + "y"
+        elif len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+            token = token[:-1]
+        tokens.append(token)
+    return set(tokens)
+
+
+def _merchant_similarity(a, b):
+    left, right = _merchant_tokens(a), _merchant_tokens(b)
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    overlap = len(left & right)
+    if not overlap:
+        return 0.0
+    containment = overlap / min(len(left), len(right))
+    jaccard = overlap / len(left | right)
+    return max(containment * 0.9, jaccard)
+
+
 def annotate_credit_types(rows, merchant_key=None):
     """Resolve refund vs payment vs unmatched credit over a full set.
 
@@ -310,14 +340,14 @@ def annotate_credit_types(rows, merchant_key=None):
     """
     key_fn = merchant_key or _merchant_key
     out = [dict(r or {}) for r in rows or []]
-    debits = defaultdict(list)
+    debits_by_card_amount = defaultdict(list)
     for r in out:
         if _stored_type(r) == "debit" and not r.get("is_credit"):
-            key = (r.get("card"), round(amount_of(r), 2),
-                   key_fn(r.get("description") or "").lower())
-            debits[key].append(r)
+            key = (r.get("card"), round(amount_of(r), 2))
+            debits_by_card_amount[key].append(r)
 
     used = set()
+    seen_credits = {}
     ordered = sorted(
         out, key=lambda x: (x.get("date") or "", x.get("id") or 0))
     for r in ordered:
@@ -326,42 +356,63 @@ def annotate_credit_types(rows, merchant_key=None):
         explicit = is_explicit_refund(description)
         r["refund_explicit"] = bool(explicit)
         r.setdefault("refund_matched", False)
+        r["duplicate_credit"] = False
         candidate = stored in ("refund", "unmatched_credit") or (
             stored is None and bool(r.get("is_credit")))
+        if r.get("user_refund_pair"):
+            r["effective_txn_type"] = "refund"
+            r["refund_matched"] = True
+            continue
         if not candidate:
             r["effective_txn_type"] = normalize_type(
                 {k: v for k, v in r.items() if k != "effective_txn_type"})
             continue
-        if explicit:
-            r["effective_txn_type"] = "refund"
+        # Identical credits on the same card/day are a refund/rebook
+        # duplication pattern: count the first, flag and exclude repeats.
+        duplicate_key = (
+            r.get("card"), r.get("date"), round(amount_of(r), 2),
+            re.sub(r"[^a-z0-9]+", " ", description.lower()).strip())
+        if duplicate_key in seen_credits:
+            r["duplicate_credit"] = True
+            r["duplicate_of_id"] = seen_credits[duplicate_key]
+            r["effective_txn_type"] = "duplicate_credit"
             continue
-        # Try to match an original debit.
-        key = (r.get("card"), round(amount_of(r), 2),
-               key_fn(description).lower())
+        seen_credits[duplicate_key] = r.get("id")
+        # Match original debit, including merchant-name variants and a
+        # credit posting shortly before the debit's posting date.
+        credit_key = key_fn(description).lower()
         credit_date = _parse_date(r.get("date"))
-        matched = None
-        for debit in debits.get(key, []):
+        candidates = []
+        for debit in debits_by_card_amount.get(
+                (r.get("card"), round(amount_of(r), 2)), []):
             marker = debit.get("id")
             if marker is not None and marker in used:
                 continue
             debit_date = _parse_date(debit.get("date"))
+            day_gap = None
             if credit_date and debit_date:
-                if not 0 <= (credit_date - debit_date).days <= 180:
+                day_gap = (credit_date - debit_date).days
+                if not -7 <= day_gap <= 180:
                     continue
-            matched = debit
-            break
+            score = _merchant_similarity(
+                credit_key, key_fn(debit.get("description") or "").lower())
+            if score < 0.5:
+                continue
+            candidates.append((score, -abs(day_gap or 0), debit))
+        matched = max(candidates, key=lambda x: (x[0], x[1]))[2] if candidates else None
         if matched is not None:
             if matched.get("id") is not None:
                 used.add(matched.get("id"))
             r["refund_matched"] = True
             r["matched_debit_id"] = matched.get("id")
             r["effective_txn_type"] = "refund"
+        elif explicit:
+            r["effective_txn_type"] = "refund"
         elif is_payment_like(description) or is_payment_channel(description):
             r["effective_txn_type"] = "payment"
         else:
             r["effective_txn_type"] = "unmatched_credit"
     return out
-
 
 def is_credit_type(txn_type):
     return txn_type in CREDIT_TYPES
@@ -406,6 +457,8 @@ def empty_totals():
         "payments": 0.0,
         "unmatched_credits": 0.0,
         "unmatched_credit_count": 0,
+        "duplicate_credits": 0.0,
+        "duplicate_credit_count": 0,
         "net_cost": 0.0,
         "count": 0,
         "debit_count": 0,
@@ -435,6 +488,11 @@ def add_to_totals(totals, row):
         totals["interest"] += amount
     elif txn_type == "payment":
         totals["payments"] += amount
+        totals["credit_count"] += 1
+    elif txn_type == "duplicate_credit":
+        totals["duplicate_credits"] = totals.get("duplicate_credits", 0.0) + amount
+        totals["duplicate_credit_count"] = \
+            totals.get("duplicate_credit_count", 0) + 1
         totals["credit_count"] += 1
     elif txn_type == "unmatched_credit":
         # Excluded from net spend until matched/confirmed as a refund.

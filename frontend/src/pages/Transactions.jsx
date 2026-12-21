@@ -118,6 +118,14 @@ export default function Transactions() {
     postJson(`/api/transactions/${t.id}/exclude`, { excluded: !t.excluded }).then(() => load())
   }
 
+  const onRefundPair = (t) => {
+    postJson(`/api/transactions/${t.id}/refund-pair`, { enabled: !t.user_refund_pair })
+      .then((d) => {
+        showToast(d.refund_pair ? 'Marked as refund pair — nets against spend' : 'Refund-pair mark removed')
+        load()
+      })
+  }
+
   const onAutoMatch = () => {
     postJson('/api/transactions/auto-exclude-refunds').then((d) => {
       showToast(`${plural(d.pairs_found || 0, 'refund')} matched to original purchases`)
@@ -351,6 +359,17 @@ Match refunds
                         <p className={`font-data w-24 shrink-0 text-right text-[15px] font-bold tracking-tight ${credit ? 'text-green' : 'text-text'}`}>
                           {formatSignedRupee(t)}
                         </p>
+                        {(t.is_credit || credit) && (
+                          <button
+                            type="button"
+                            onClick={() => onRefundPair(t)}
+                            aria-pressed={!!t.user_refund_pair}
+                            title={t.user_refund_pair ? 'User-confirmed refund pair — click to undo' : 'Mark as refund pair (nets against spend)'}
+                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition-colors ${t.user_refund_pair ? 'border-green/50 bg-green/10 text-green' : 'border-border text-faint hover:text-text'}`}
+                          >
+                            {t.user_refund_pair ? 'Refund pair ✓' : 'Refund pair'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onToggleExclude(t)}

@@ -73,3 +73,69 @@ def test_manifest_roundtrip(tmp_path, monkeypatch):
     m = {"messages": {"1": {"bank": "hdfc"}}, "files": {"abc": {"file": "x.pdf"}}}
     fs.save_manifest(m)
     assert fs.load_manifest() == m
+
+
+IDENTITY = {
+    "name": "Galaxy Kadiyala",
+    "dob": fs.datetime(1990, 5, 17).date(),
+    "last_digits": {"hsbc": "123456", "hdfc": "3143"},
+}
+
+
+def test_candidate_formats():
+    assert "GALA1705" in fs.candidate_passwords("hdfc", IDENTITY)
+    assert "17051990123456" in fs.candidate_passwords("hsbc", IDENTITY)
+    assert "gala1705" in fs.candidate_passwords("icici", IDENTITY)
+    assert "17051990" in fs.candidate_passwords("idfc", IDENTITY)
+    assert len(fs.candidate_passwords("hdfc", IDENTITY)) <= 48
+    assert fs.candidate_passwords("hdfc", None) == []
+
+
+def test_hint_parsing():
+    hint = ("The password is the first four letters of your name in capital "
+            "followed by date and month of birth.")
+    assert fs.hint_candidates(hint, IDENTITY, "hdfc")[0] == "GALA1705"
+    hint2 = ("Password: your date of birth in DDMMYYYY format followed by "
+             "last 6 digits of your card.")
+    assert fs.hint_candidates(hint2, IDENTITY, "hsbc")[0] == "17051990123456"
+    assert fs.hint_candidates("no hint here", IDENTITY, "hdfc") == []
+
+
+@pytest.mark.parametrize("bank,password", [
+    ("hdfc", "GALA1705"),          # HDFC-style name4 + DDMM
+    ("hsbc", "17051990123456"),    # HSBC-style DOB + last6
+    ("idfc", "17051990"),          # DOB only
+    ("icici", "gala1705"),         # lower name4 + DDMM
+])
+def test_derived_unlock(tmp_path, bank, password):
+    src = tmp_path / f"{bank}_locked.pdf"
+    dest = tmp_path / "out.pdf"
+    make_pdf(src, password=password)
+    cands = fs.candidate_passwords(bank, IDENTITY)
+    assert fs.unlock_pdf(src, dest, cands) == "unlocked"
+    with pikepdf.open(dest) as pdf:
+        assert not pdf.is_encrypted
+
+
+def test_wrong_identity_fails_gracefully(tmp_path):
+    src = tmp_path / "hdfc_locked.pdf"
+    make_pdf(src, password="GALA1705")
+    wrong = dict(IDENTITY, dob=fs.datetime(1985, 1, 2).date())
+    assert fs.unlock_pdf(src, tmp_path / "o.pdf",
+                         fs.candidate_passwords("hdfc", wrong)) == "wrong password"
+
+
+def test_explicit_password_still_wins(tmp_path):
+    src = tmp_path / "hdfc_locked.pdf"
+    make_pdf(src, password="explicit-secret")
+    cands = ["explicit-secret"] + fs.candidate_passwords("hdfc", IDENTITY)
+    assert fs.unlock_pdf(src, tmp_path / "o.pdf", cands) == "unlocked"
+
+
+def test_identity_from_env():
+    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
+           "CARD_LAST6_HSBC": "123456"}
+    ident = fs.identity_from_env(env)
+    assert ident["last_digits"]["hsbc"] == "123456"
+    assert fs.identity_from_env({}) is None
+    assert fs.identity_from_env({"STATEMENT_NAME": "X", "STATEMENT_DOB": "junk"}) is None

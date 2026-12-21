@@ -106,6 +106,16 @@ DETECTION = {
                           "PRIVILEGE CREDIT CARD", "AXIS BANK"],
     "Standard Chartered Ultimate": ["STANDARD CHARTERED", "STANCHART",
                                     "ULTIMATE MASTERCARD", "SC.COM/IN"],
+    # SBI Card (the card subsidiary), not SBI bank-account statements:
+    # markers require the card brand, never bare "STATE BANK OF INDIA".
+    "SBI Card":          ["SBI CARD", "SBICARD", "SBI CARDS"],
+    "Kotak":             ["KOTAK MAHINDRA BANK", "KOTAK BANK", "KOTAK811"],
+    # Direct American Express. Checked after the Axis entries above so an
+    # Axis-issued Amex statement still maps to Axis.
+    "Amex":              ["AMERICAN EXPRESS", "AMERICANEXPRESS",
+                          "AMEX CREDIT CARD"],
+    "AU Small Finance":  ["AU SMALL FINANCE", "AUBANK", "AU BANK"],
+    "OneCard":           ["ONECARD CREDIT CARD", "GETONECARD", "ONECARD"],
 }
 
 
@@ -1221,6 +1231,109 @@ def parse_generic(pdf, card, statement_year):
     return _parse_bank(pdf, card, statement_year, clean_description)
 
 
+# --------------------------------------------------------------------------- #
+# SBI Card / Kotak / Amex (direct) / AU Small Finance / OneCard.
+#
+# Generic-row parsers: statement rows in the common
+# "<date> <description> <amount> [DR|CR]" shape are reused via
+# _row_from_text, with a small per-bank line normalisation for the amount
+# suffix each bank prints. Table extraction (_parse_bank) is the fallback
+# when no line rows match. These formats are implemented from the generic
+# row shape and synthetic fixtures; validate against a real statement
+# before relying on totals (reconciliation status will flag a mismatch).
+# --------------------------------------------------------------------------- #
+def _clean_currency_tail(desc):
+    """Drop a trailing currency marker left before the amount column."""
+    return clean_description(re.sub(r'\s*(?:₹|Rs\.?|INR)$', '', desc or '',
+                                    flags=re.IGNORECASE))
+
+
+def _parse_lines(pdf, card, statement_year, normalise=None):
+    """Line-based parse over all pages, then table/text fallback."""
+    rows = []
+    for page in pdf.pages:
+        try:
+            text = page.extract_text() or ""
+        except Exception as exc:
+            logger.debug("%s: text extraction failed: %s", card, exc)
+            continue
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                r = _row_from_text(normalise(s) if normalise else s,
+                                   statement_year, _clean_currency_tail)
+            except Exception:
+                r = None  # bad row -> skip, never crash
+            if r:
+                r["raw_description"] = s
+                r["card"] = card
+                rows.append(r)
+    if rows:
+        return dedup(rows)
+    return _parse_bank(pdf, card, statement_year, clean_description)
+
+
+# SBI Card prints a bare D/C suffix after the amount ("1,000.00 D").
+_SBI_DC_RE = re.compile(r'([\d,]+\.\d{2})\s+([DC])\s*$', re.IGNORECASE)
+
+
+def _normalise_sbi(line):
+    return _SBI_DC_RE.sub(
+        lambda m: f"{m.group(1)} {'DR' if m.group(2).upper() == 'D' else 'CR'}",
+        line)
+
+
+def parse_sbi_card(pdf, card, statement_year):
+    """SBI Card: generic rows with D/C amount suffixes normalised to DR/CR."""
+    return _parse_lines(pdf, card, statement_year, _normalise_sbi)
+
+
+def parse_kotak(pdf, card, statement_year):
+    """Kotak: generic rows (amounts already carry Dr/Cr)."""
+    return _parse_lines(pdf, card, statement_year)
+
+
+# Amex (direct) prints credits as negative amounts ("-1,000.00").
+_AMEX_NEG_RE = re.compile(r'-\s*([\d,]+\.\d{2})\s*$')
+
+
+def _normalise_amex(line):
+    return _AMEX_NEG_RE.sub(r'\1 CR', line)
+
+
+def parse_amex(pdf, card, statement_year):
+    """Amex (direct): generic rows; negative amounts are credits."""
+    return _parse_lines(pdf, card, statement_year, _normalise_amex)
+
+
+def parse_au(pdf, card, statement_year):
+    """AU Small Finance: generic rows (amounts already carry Dr/Cr)."""
+    return _parse_lines(pdf, card, statement_year)
+
+
+# OneCard may print whole-rupee amounts with a currency marker and no
+# decimal part ("₹1,000"); give those a decimal part so the generic
+# amount token can see them. Bare trailing integers are left alone
+# (they are usually reference numbers).
+_ONECARD_WHOLE_RE = re.compile(r'(?:₹|Rs\.?|INR)\s*([\d,]+)(?!\.\d)\s*$',
+                               re.IGNORECASE)
+_ONECARD_NEG_RE = re.compile(r'-\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{2})?)\s*$',
+                             re.IGNORECASE)
+
+
+def _normalise_onecard(line):
+    if _ONECARD_NEG_RE.search(line) and "-" in line.rsplit(" ", 2)[-1]:
+        return _ONECARD_NEG_RE.sub(r'\1 CR', line)
+    return _ONECARD_WHOLE_RE.sub(r'\1.00', line)
+
+
+def parse_onecard(pdf, card, statement_year):
+    """OneCard: generic rows; whole-rupee and negative-credit amounts."""
+    return _parse_lines(pdf, card, statement_year, _normalise_onecard)
+
+
 CARD_PARSER = {
     "HDFC Year End": parse_hdfc_yearend,
     "HDFC Diners Black": parse_hdfc,
@@ -1235,6 +1348,11 @@ CARD_PARSER = {
     "Axis Horizon": parse_axis,
     "Axis Amex": parse_axis,
     "Standard Chartered Ultimate": parse_stanchart,
+    "SBI Card": parse_sbi_card,
+    "Kotak": parse_kotak,
+    "Amex": parse_amex,
+    "AU Small Finance": parse_au,
+    "OneCard": parse_onecard,
 }
 
 

@@ -1,4 +1,5 @@
 """Tests for fetch_statements — no network, no real credentials."""
+import json
 import os
 import sys
 
@@ -409,6 +410,85 @@ def test_federal_card_subject_variants():
         assert fs.is_statement_subject(subject, bank="federal"), subject
     assert not fs.is_statement_subject(
         "Your Federal Bank eStatement for November 2026", bank="federal")
+
+
+FEDERAL_BODY = (
+    "Dear Customer, Your Federal Bank One Credit Card statement for "
+    "December 2026 is ready. Total Amount Due: Rs. 12,345.67. "
+    "Minimum Amount Due: Rs. 620.00. Payment Due Date: 31-Dec-2026. "
+    "Please pay before the due date to avoid charges.")
+
+
+def test_extract_statement_amounts_federal_body():
+    amounts = fs.extract_statement_amounts(FEDERAL_BODY)
+    assert amounts == {"total_due": 12345.67, "minimum_due": 620.0,
+                       "due_date": "2026-12-31"}
+    assert fs.extract_statement_amounts("no amounts here") == {
+        "total_due": None, "minimum_due": None, "due_date": None}
+
+
+class FederalBodyIMAP:
+    """One Federal One statement email, text body only, no PDF."""
+
+    def select(self, mailbox, readonly=False):
+        return "OK", [b"1"]
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            criteria = args[-1]
+            if "federalbank" in criteria and 'SUBJECT "statement"' in criteria:
+                return "OK", [b"777"]
+            return "OK", [b""]
+        uid_set, items = args
+        if "BODYSTRUCTURE" in items:
+            structure = ('(("text" "plain" ("charset" "utf-8") NIL NIL '
+                         '"7bit" 300 5 NIL NIL NIL NIL) "mixed" '
+                         '("boundary" "b") NIL NIL NIL)')
+            headers = (b"From: Federal Bank <estatement@federalbank.co.in>\r\n"
+                       b"Subject: Federal Bank One Credit Card statement "
+                       b"for December 2026\r\n"
+                       b"Date: Sun, 14 Dec 2026 10:00:00 +0530\r\n\r\n")
+            meta = (f'1 (UID 777 BODYSTRUCTURE {structure} '
+                    f'BODY[HEADER.FIELDS (FROM SUBJECT DATE)] '
+                    f'{{{len(headers)}}}').encode()
+            return "OK", [(meta, headers), b")"]
+        body = FEDERAL_BODY.encode()
+        return "OK", [(f"1 (UID 777 BODY[1] {{{len(body)}}})".encode(),
+                       body), b")"]
+
+    def logout(self):
+        return "OK", [b"bye"]
+
+
+def test_federal_body_only_statement_recorded(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fs, "LOCKED_DIR", tmp_path / "locked")
+    monkeypatch.setattr(fs, "MANIFEST_PATH", tmp_path / ".fetch_manifest.json")
+    monkeypatch.setattr(fs, "BODY_STATEMENTS_PATH",
+                        tmp_path / "body_statements.json")
+    manifest = {"messages": {}, "files": {}}
+    # Dry-run lists it separately with the extracted amount, writes nothing.
+    n = fs.fetch_from_gmail(["federal"], fs.date(2025, 12, 1), manifest,
+                            dry_run=True, conn=FederalBodyIMAP(),
+                            progress=lambda *_: None)
+    out = capsys.readouterr().out
+    assert n == 0
+    assert "Body-only statements" in out and "Federal One" in out
+    assert "₹12,345.67" in out and "due 2026-12-31" in out
+    assert not (tmp_path / "body_statements.json").exists()
+    # Real run records it + manifest entry; re-run is idempotent.
+    fs.fetch_from_gmail(["federal"], fs.date(2025, 12, 1), manifest,
+                        dry_run=False, conn=FederalBodyIMAP(),
+                        progress=lambda *_: None)
+    records = json.loads((tmp_path / "body_statements.json").read_text())
+    assert len(records) == 1
+    assert records[0]["card"] == "FEDERAL_ONE"
+    assert records[0]["total_due"] == 12345.67
+    assert manifest["messages"]["777"]["body_statement"] is True
+    fs.fetch_from_gmail(["federal"], fs.date(2025, 12, 1), manifest,
+                        dry_run=False, conn=FederalBodyIMAP(),
+                        progress=lambda *_: None)
+    assert len(json.loads(
+        (tmp_path / "body_statements.json").read_text())) == 1
 
 
 def test_search_includes_estatement_term():

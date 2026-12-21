@@ -163,7 +163,13 @@ BANKS = {
         # variant (federalbank.co.in, mail.federalbank.co.in,
         # federalbank.com, ...) in both IMAP FROM search and sender
         # matching; the subject filter still requires a card marker.
-        "senders": ["federalbank", "federal.bank.in"],
+        # Federal One is issued via the OneCard app and its statement
+        # mail comes from statement@getonecard.app (body-only, no PDF).
+        # The exact sender is listed here, and "federal" precedes
+        # "onecard" in this registry, so bank_for_sender labels that
+        # mail Federal One instead of generic OneCard.
+        "senders": ["statement@getonecard.app", "federalbank",
+                    "federal.bank.in"],
         "filename_markers": ["federal", "fedone"],
         "env": "PDF_PASSWORD_FEDERAL",
     },
@@ -194,6 +200,8 @@ BANKS = {
         "env": "PDF_PASSWORD_AU",
     },
     "onecard": {
+        # Generic OneCard senders. statement@getonecard.app is claimed
+        # by "federal" above (Federal One), so it never lands here.
         "senders": ["getonecard.app", "onecard.app"],
         "filename_markers": ["onecard"],
         "env": "PDF_PASSWORD_ONECARD",
@@ -300,11 +308,11 @@ CARD_SUBJECT_PATTERNS = {
     "icici": r"amazon pay|credit card",
     "indusind": r"credit card",
     "axis": r"credit card|one glance|horizon|amex",
-    # Federal One is the card name; Signet/Imperio/Celesta are Federal's
-    # other card lines. A bank-account statement subject carries none of
-    # these. (Pattern unverified against a real Federal statement email
-    # until a dry-run surfaces one.)
-    "federal": r"credit card|federal one|one card|signet|imperio|celesta",
+    # Federal One is the card name ("Federal Bank One Credit Card
+    # statement for <Month YYYY>"); Signet/Imperio/Celesta are
+    # Federal's other card lines. A bank-account statement subject
+    # carries none of these.
+    "federal": r"credit card|federal bank one|federal one|one card|signet|imperio|celesta",
     # SC card eStatements have no "credit card" wording: "Your eStatement
     # for Nov is now available ID:<IN-CC-E-...>". The IN-CC marker in the
     # ID is the discriminator — an account eStatement would carry a

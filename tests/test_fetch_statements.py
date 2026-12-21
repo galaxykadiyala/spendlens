@@ -393,8 +393,18 @@ def test_sc_estatement_detected_by_in_cc_marker():
 
 
 def test_federal_card_subject_variants():
-    # Unverified against a real Federal statement email yet; patterns
-    # cover the card name/lines while account statements stay out.
+    # Federal One statement mail comes from the OneCard app domain;
+    # the exact sender must resolve to federal, not generic onecard,
+    # while other OneCard senders stay onecard.
+    assert fs.bank_for_sender(
+        "OneCard <statement@getonecard.app>") == "federal"
+    assert fs.bank_for_sender(
+        "OneCard <statements@getonecard.app>") == "onecard"
+    assert "statement@getonecard.app" in fs.bank_search_criteria(
+        "federal", fs.date(2025, 12, 1))
+    assert fs.detect_card(
+        "Federal Bank One Credit Card statement for December 2026",
+        "federal") == "FEDERAL_ONE"
     assert fs.bank_for_sender("alerts@federalbank.co.in") == "federal"
     assert fs.bank_for_sender("statements@federal.bank.in") == "federal"
     assert fs.bank_for_sender("estatement@mail.federalbank.co.in") == "federal"
@@ -435,7 +445,8 @@ class FederalBodyIMAP:
     def uid(self, command, *args):
         if command == "SEARCH":
             criteria = args[-1]
-            if "federalbank" in criteria and 'SUBJECT "statement"' in criteria:
+            if ("statement@getonecard.app" in criteria
+                    and 'SUBJECT "statement"' in criteria):
                 return "OK", [b"777"]
             return "OK", [b""]
         uid_set, items = args
@@ -443,7 +454,7 @@ class FederalBodyIMAP:
             structure = ('(("text" "plain" ("charset" "utf-8") NIL NIL '
                          '"7bit" 300 5 NIL NIL NIL NIL) "mixed" '
                          '("boundary" "b") NIL NIL NIL)')
-            headers = (b"From: Federal Bank <estatement@federalbank.co.in>\r\n"
+            headers = (b"From: OneCard <statement@getonecard.app>\r\n"
                        b"Subject: Federal Bank One Credit Card statement "
                        b"for December 2026\r\n"
                        b"Date: Sun, 14 Dec 2026 10:00:00 +0530\r\n\r\n")
@@ -480,6 +491,7 @@ def test_federal_body_only_statement_recorded(tmp_path, monkeypatch, capsys):
                         progress=lambda *_: None)
     records = json.loads((tmp_path / "body_statements.json").read_text())
     assert len(records) == 1
+    assert records[0]["bank"] == "federal"
     assert records[0]["card"] == "FEDERAL_ONE"
     assert records[0]["total_due"] == 12345.67
     assert manifest["messages"]["777"]["body_statement"] is True

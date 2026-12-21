@@ -133,6 +133,11 @@ DETECTION = {
     "Amex":              ["AMERICAN EXPRESS", "AMERICANEXPRESS",
                           "AMEX CREDIT CARD"],
     "AU Small Finance":  ["AU SMALL FINANCE", "AUBANK", "AU BANK"],
+    # Federal One is issued via the OneCard app, so its statements carry
+    # OneCard branding too; the Federal markers are checked first so the
+    # card is labelled Federal One, not generic OneCard.
+    "Federal One":       ["FEDERAL BANK ONE", "FEDERAL ONE",
+                          "FEDERAL BANK CREDIT CARD"],
     "OneCard":           ["ONECARD CREDIT CARD", "GETONECARD", "ONECARD"],
 }
 
@@ -1712,6 +1717,8 @@ CARD_PARSER = {
     "Kotak": parse_kotak,
     "Amex": parse_amex,
     "AU Small Finance": parse_au,
+    # Same OneCard statement layout; only the card label differs.
+    "Federal One": parse_onecard,
     "OneCard": parse_onecard,
 }
 
@@ -2307,6 +2314,8 @@ def _card_hint_from_filename(pdf_path):
     explicit header match for a different card always wins over the hint.
     """
     name = os.path.basename(str(pdf_path)).lower()
+    if "federal" in name:
+        return "Federal One"
     if "horizon" in name:
         return "Axis Horizon"
     if "amex" in name or "privilege" in name:
@@ -2329,6 +2338,10 @@ def _resolve_card_hint(card, text, hint):
         )
         if not explicit_amex:
             return hint
+    # Federal One statements carry OneCard branding; a federal filename
+    # slug wins over the generic OneCard header match.
+    if hint == "Federal One" and card in ("", "OneCard"):
+        return hint
     if hint and not card:
         return hint
     return card

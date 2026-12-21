@@ -109,6 +109,13 @@ def test_detection_does_not_steal_existing_cards():
     # SBI bank-account statements are not SBI Card.
     assert detect_card_from_text(
         "State Bank of India Account Statement") == ""
+    # Federal One is issued via OneCard: Federal markers win over the
+    # OneCard branding, plain OneCard stays OneCard, same parser.
+    assert detect_card_from_text(
+        "Federal Bank One Credit Card Statement OneCard") == "Federal One"
+    assert detect_card_from_text(
+        "OneCard Credit Card Statement") == "OneCard"
+    assert CARD_PARSER["Federal One"] is parse_onecard
 
 
 def test_fetch_bank_config_per_bank():

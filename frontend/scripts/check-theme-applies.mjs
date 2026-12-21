@@ -121,6 +121,39 @@ if (existsSync(distAssets)) {
   console.log('  skip built-output checks (frontend/dist not present)')
 }
 
+// 6. Stale-utility immunity. A dev server started before a pull hot-reloads
+// index.css (new token values) but keeps generating Tailwind utilities from
+// the config it loaded at startup -- pairing light backgrounds with old
+// hard-coded white text/orange accent. Token checks above cannot see that:
+// they read source files, not the running server. The defence is plain-CSS
+// overrides in index.css itself (which DOES hot-reload) with [data-theme]
+// specificity, so critical colour utilities resolve through tokens even if
+// the generated utility underneath is stale.
+const critical = [
+  ['text-text', 'color', '--c-text'],
+  ['text-muted', 'color', '--c-muted'],
+  ['text-faint', 'color', '--c-faint'],
+  ['text-accent', 'color', '--c-accent'],
+  ['bg-card', 'background-color', '--c-card'],
+  ['bg-input', 'background-color', '--c-input'],
+  ['bg-surface', 'background-color', '--c-surface'],
+  ['bg-accent', 'background-color', '--c-accent'],
+  ['border-border', 'border-color', '--c-border'],
+]
+const utilitiesAt = css.indexOf('@tailwind utilities')
+for (const [cls, prop, tokenName] of critical) {
+  const re = new RegExp(
+    `\\[data-theme\\]\\s+\\.${cls}\\s*\\{[^}]*${prop}:\\s*rgb\\(var\\(${tokenName}\\)\\)`
+  )
+  const m = css.match(re)
+  check(Boolean(m) && css.indexOf(m[0]) > utilitiesAt,
+    `index.css override [data-theme] .${cls} { ${prop}: rgb(var(${tokenName})) } after @tailwind utilities`)
+}
+check(/\[data-theme\]\s+select\s*\{[^}]*color:\s*rgb\(var\(--c-text\)\)/.test(css),
+  'index.css override themes select text through --c-text')
+check(!/--c-accent:\s*(24[0-9]|25[0-5])\s+(1[0-9]{2})\s+\d+/.test(css),
+  'accent token is not burnt orange in either theme')
+
 if (failures) {
   console.error(`\n${failures} theme-applies check(s) failed`)
   process.exit(1)

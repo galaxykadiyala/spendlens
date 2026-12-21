@@ -244,12 +244,12 @@ export function IncomeSpendBar({ income, spend, height = 92 }) {
           <Bar dataKey="Spent" name="Spent" stackId="a" fill={c.spent} radius={[8, 0, 0, 8]} maxBarSize={34}>
             <LabelList dataKey="Spent" position="insideLeft" offset={10}
               formatter={(v) => (income ? `Spent ${Math.round((v / income) * 100)}%` : '')}
-              style={{ fontSize: 12, fontWeight: 600, fill: '#fff', fontFamily: FONT }} />
+              style={{ fontSize: 12, fontWeight: 600, fill: c.onSpent, fontFamily: FONT }} />
           </Bar>
           <Bar dataKey="Saved" name="Saved" stackId="a" fill={c.saved} radius={[0, 8, 8, 0]} maxBarSize={34}>
             <LabelList dataKey="Saved" position="insideRight" offset={10}
               formatter={(v) => (income && v > 0 ? `Saved ${Math.round((v / income) * 100)}%` : '')}
-              style={{ fontSize: 12, fontWeight: 600, fill: '#fff', fontFamily: FONT }} />
+              style={{ fontSize: 12, fontWeight: 600, fill: c.onSaved, fontFamily: FONT }} />
           </Bar>
         </BarChart>
       </ResponsiveContainer>

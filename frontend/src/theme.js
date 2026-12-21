@@ -43,29 +43,37 @@ export function useTheme() {
   return theme
 }
 
-/** Chart chrome colours per theme (axis, grid, legend, tooltip surface). */
-export function chartColors(theme) {
-  return theme === 'dark'
-    ? {
-        axis: '#93a2b8',
-        legend: '#aeb9ca',
-        grid: 'rgba(147, 162, 184, 0.16)',
-        cursor: 'rgba(158, 144, 255, 0.1)',
-        accent: '#9e90ff',
-        accent2: '#40c7de',
-        spent: '#f5a524',
-        saved: '#2fbf8f',
-        donutStroke: '#1b202c',
-      }
-    : {
-        axis: '#5f7087',
-        legend: '#48586e',
-        grid: 'rgba(95, 112, 135, 0.16)',
-        cursor: 'rgba(99, 82, 232, 0.08)',
-        accent: '#6352e8',
-        accent2: '#0d94b0',
-        spent: '#d97706',
-        saved: '#087a5a',
-        donutStroke: '#ffffff',
-      }
+/** Read a `--c-*` design token as an rgb()/rgba() string. Chart chrome
+ *  colours come from the same CSS variables as the rest of the UI, so
+ *  there is exactly one palette definition (src/index.css). */
+function tokenColor(name, alpha) {
+  try {
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue(`--c-${name}`)
+      .trim()
+    if (raw) {
+      const [r, g, b] = raw.split(/\s+/)
+      return alpha == null ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`
+    }
+  } catch {
+    /* non-DOM environment: fall through to the neutral default */
+  }
+  return alpha == null ? 'rgb(120, 130, 150)' : `rgba(120, 130, 150, ${alpha})`
+}
+
+/** Chart chrome colours for the active theme, derived from tokens. */
+export function chartColors() {
+  return {
+    axis: tokenColor('faint'),
+    legend: tokenColor('muted'),
+    grid: tokenColor('faint', 0.16),
+    cursor: tokenColor('accent', 0.09),
+    accent: tokenColor('accent'),
+    accent2: tokenColor('accent-2'),
+    spent: tokenColor('accent-strong'),
+    saved: tokenColor('green'),
+    onSpent: tokenColor('on-accent'),
+    onSaved: tokenColor('on-green'),
+    donutStroke: tokenColor('card'),
+  }
 }

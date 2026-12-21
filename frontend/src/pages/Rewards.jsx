@@ -124,7 +124,7 @@ export default function Rewards() {
                 dataKey="month"
                 tick={{ fontSize: 12, fill: chart.axis }}
                 tickLine={false}
-                axisLine={{ stroke: 'rgba(148, 163, 184, 0.14)' }}
+                axisLine={{ stroke: chart.grid }}
                 tickFormatter={formatMonthShort}
                 interval={0}
                 angle={crowded ? -35 : 0}
@@ -141,7 +141,7 @@ export default function Rewards() {
               />
               <Tooltip
                 content={<TooltipBox unit="pts" labelFormatter={formatMonth} />}
-                cursor={{ stroke: 'rgba(251,191,36,0.35)', strokeDasharray: '4 4' }}
+                cursor={{ stroke: chart.accent, strokeOpacity: 0.45, strokeDasharray: '4 4' }}
               />
               <Legend
                 verticalAlign="top"

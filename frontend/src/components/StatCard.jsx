@@ -41,8 +41,8 @@ function useAnimatedValue(value) {
 /** Tiny inline sparkline (no chart lib needed). */
 function Sparkline({ data, className = 'text-accent' }) {
   if (!data || data.length < 2) return null
-  const w = 96
-  const h = 28
+  const w = 320
+  const h = 44
   const min = Math.min(...data)
   const max = Math.max(...data)
   const range = max - min || 1
@@ -54,10 +54,10 @@ function Sparkline({ data, className = 'text-accent' }) {
     <svg
       aria-hidden="true"
       viewBox={`0 0 ${w} ${h}`}
-      className={`h-7 w-24 ${className}`}
+      className={`block h-11 w-full ${className}`}
       preserveAspectRatio="none"
     >
-      <polygon points={area} fill="currentColor" opacity="0.14" />
+      <polygon points={area} fill="currentColor" opacity="0.16" />
       <polyline
         points={points}
         fill="none"
@@ -73,34 +73,25 @@ function Sparkline({ data, className = 'text-accent' }) {
 export default function StatCard({ label, value, sub, accent = 'text', prefix = '', spark }) {
   const animated = useAnimatedValue(value)
   const accentClass = {
-    text: 'text-text',
+    text: 'text-accent',
     accent: 'text-accent',
     green: 'text-green',
     red: 'text-red',
   }[accent]
-  const barClass = {
-    text: 'bg-faint/40',
-    accent: 'bg-gradient-accent',
-    green: 'bg-green',
-    red: 'bg-red',
-  }[accent]
 
   return (
-    <div className="surface card-hover relative overflow-hidden rounded-3xl border border-border/70 p-5">
-      <span aria-hidden="true" className={`absolute inset-x-0 top-0 h-1 ${barClass}`} />
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium text-muted">{label}</div>
-          <div
-            className={`font-data mt-1.5 truncate text-[30px] font-bold leading-tight tracking-tight sm:text-[34px] ${accentClass}`}
-            title={`${prefix}${value}`}
-          >
-            {prefix}
-            {animated}
-          </div>
-          {sub && <div className="mt-1 text-[13px] text-faint">{sub}</div>}
-        </div>
-        <Sparkline data={spark} className={accent === 'text' ? 'text-accent' : accentClass} />
+    <div className="surface card-hover relative overflow-hidden rounded-[22px] border border-border/70 p-5 pb-0">
+      <div className="text-[13px] font-semibold text-muted">{label}</div>
+      <div
+        className="font-data mt-1 truncate text-[34px] font-bold leading-tight tracking-tight text-text"
+        title={`${prefix}${value}`}
+      >
+        {prefix}
+        {animated}
+      </div>
+      {sub && <div className="mt-0.5 text-[13px] text-faint">{sub}</div>}
+      <div className="-mx-5 mt-3">
+        <Sparkline data={spark} className={accentClass} />
       </div>
     </div>
   )

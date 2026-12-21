@@ -102,7 +102,7 @@ export default function CommandPalette() {
         type="button"
         aria-label="Close command palette"
         onClick={() => setOpen(false)}
-        className="absolute inset-0 bg-black/45 backdrop-blur-sm"
+        className="absolute inset-0 bg-scrim/50 backdrop-blur-sm"
       />
       <div className="glass animate-pop-in relative w-full max-w-lg overflow-hidden rounded-2xl border border-border/80 shadow-lift">
         <div className="flex items-center gap-3 border-b border-border/70 px-4">
@@ -116,9 +116,7 @@ export default function CommandPalette() {
             aria-label="Search views"
             className="w-full bg-transparent py-3.5 text-base text-text outline-none placeholder:text-faint"
           />
-          <kbd className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-faint">
-            esc
-          </kbd>
+          <kbd>esc</kbd>
         </div>
         <ul className="max-h-[50vh] overflow-y-auto p-2" role="listbox" aria-label="Commands">
           {results.map((c, i) => (

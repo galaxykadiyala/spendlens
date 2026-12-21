@@ -35,7 +35,12 @@ function useAnimatedValue(value) {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })
-  return String(value).trim().endsWith('%') ? `${formatted}%` : formatted
+  // Preserve a currency/sign prefix (e.g. ₹ or -₹) and % suffix that
+  // the numeric animation would otherwise strip.
+  const text = String(value).trim()
+  const prefix = (text.match(/^-?[^0-9.-]+/) || [''])[0]
+  const sign = numeric < 0 && !prefix.includes('-') ? '-' : ''
+  return `${sign}${prefix}${formatted}${text.endsWith('%') ? '%' : ''}`
 }
 
 /** Tiny inline sparkline (no chart lib needed). */

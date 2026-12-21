@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, formatMonth, formatRupee, plural } from '../api'
+import { api, formatMonth, formatRupee, plural, sumRounded } from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState,
   thClass, tdClass, rowClass,
@@ -224,28 +224,35 @@ export default function Emi() {
   }
 
   const { summary, plans, possible_plans: possible, projected_monthly: projected } = data
+  // KPIs derive from the plans actually shown, so the counts and the
+  // paid-so-far total can never disagree with the list below.
+  const activePlans = plans.filter((plan) => plan.status === 'active')
+  const paidSoFar = sumRounded(plans.map((plan) => plan.total_paid))
+  const monthlyOutflow = sumRounded(activePlans.map((plan) => plan.monthly_amount))
+  const remainingEstimate = sumRounded(
+    plans.map((plan) => plan.remaining_amount_estimate || 0))
   return (
     <>
       <PageHeader
         title="EMI"
-        subtitle={`${plural(summary.plan_count, 'plan')} · ${plural(summary.active_plans, 'active plan')}`}
+        subtitle={`${plural(plans.length, 'plan')} · ${plural(activePlans.length, 'active plan')}`}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard
           label="Monthly EMI outflow"
-          value={formatRupee(summary.monthly_outflow)}
+          value={formatRupee(monthlyOutflow)}
           sub="Across active plans, at the latest monthly debit"
           accent="accent"
         />
         <StatCard
           label="Remaining (estimate)"
-          value={formatRupee(summary.remaining_amount_estimate)}
+          value={formatRupee(remainingEstimate)}
           sub="Where tenure could be inferred from descriptions"
         />
         <StatCard
           label="Paid so far"
-          value={formatRupee(summary.total_paid)}
+          value={formatRupee(paidSoFar)}
           sub={
             summary.flagged_plans
               ? `${plural(summary.flagged_plans, 'plan')} flagged for possible double counting`
@@ -294,7 +301,9 @@ export default function Emi() {
         bare EMI badge beside a large purchase there is ignored. Older
         statements without section information fall back to description
         signals, badge-only rows appearing under Possible EMIs. Rent
-        payments are never EMIs outside a statement EMI section, and
+        payments are never EMIs, whatever section they were printed
+        in, unless the row carries explicit merchant-EMI or
+        loan-account wording, and
         “Not an EMI” dismissals stay hidden across re-parses. Re-parse
         with --clear after upgrading so sections are tagged. Remaining
         figures are estimates; possible double counts are flagged for

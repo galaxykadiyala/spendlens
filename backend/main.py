@@ -73,6 +73,11 @@ except ImportError:  # running from inside backend/
 
 app = FastAPI(title="SpendLens API", version="1.0")
 
+# Bump whenever categorisation / typing / aggregation rules change in
+# a way that moves figures, so a screenshot can be tied to the rules
+# that produced it. Surfaced in /api/summary as ``rules_version``.
+RULES_VERSION = "2026-12-21.1"
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -320,6 +325,86 @@ def _rent_warnings(transactions, category_by_id):
     ]
 
 
+
+def _detected_subscriptions(transactions):
+    """Recurring same-merchant debits that look like subscriptions.
+
+    One computation shared by /api/summary (count + list) and
+    /api/insights (messages), so the two can never disagree about
+    how many subscriptions there are. A merchant qualifies when it
+    appears in at least 3 distinct months with monthly totals within
+    ±10% of their average.
+    """
+    merchant_months = defaultdict(list)
+    for t in transactions:
+        if normalize_type(t) != "debit":
+            continue
+        name = (t.get("description") or "").strip().lower()
+        m = _month_of(t["date"])
+        if name and m:
+            merchant_months[name].append((m, t.get("amount") or 0))
+    found = []
+    for name, entries in merchant_months.items():
+        by_month = defaultdict(float)
+        for m, amt in entries:
+            by_month[m] += amt
+        if len(by_month) >= 3:
+            amounts = list(by_month.values())
+            avg = sum(amounts) / len(amounts)
+            if avg > 0 and all(abs(a - avg) <= 0.10 * avg for a in amounts):
+                found.append({
+                    "name": name,
+                    "months": len(by_month),
+                    "monthly_amount": _round(avg),
+                })
+    found.sort(key=lambda x: x["name"])
+    return found
+
+
+def _monthly_rows(transactions):
+    """Per month+category typed totals; ``total`` is net spend.
+
+    Shared by /api/monthly and embedded in /api/summary so the
+    Overview banner, KPIs, chart and table all read one payload
+    computed in one pass, instead of reconciling two endpoints.
+    """
+    category_by_id, _ = _effective_categories(transactions)
+    grouped = _group_totals(
+        transactions,
+        lambda t: (_month_of(t.get("date")),
+                   category_by_id.get(t.get("id")) or "Miscellaneous")
+        if _month_of(t.get("date")) else None,
+    )
+    unmatched = defaultdict(float)
+    for t in transactions:
+        if normalize_type(t) == "unmatched_credit":
+            key = (_month_of(t.get("date")),
+                   category_by_id.get(t.get("id")) or "Refunds")
+            unmatched[key] += abs(t.get("amount") or 0)
+    out = []
+    for (month, cat), cat_totals in grouped.items():
+        out.append({
+            "month": month,
+            "category": cat,
+            "total": _round(cat_totals["net_spend"]),
+            "net_spend": _round(cat_totals["net_spend"]),
+            "gross_spend": _round(cat_totals["gross_spend"]),
+            "refunds": _round(cat_totals["refunds"]),
+            "cashback": _round(cat_totals["cashback"]),
+            "reversals": _round(cat_totals["reversals"]),
+            "credits": _round(cat_totals["credits"]),
+            "fees": _round(cat_totals["fees"]),
+            "interest": _round(cat_totals["interest"]),
+            "payments": _round(cat_totals["payments"]),
+            "unmatched_credits": _round(cat_totals.get("unmatched_credits", 0.0)),
+            "net_cost": _round(cat_totals["net_cost"]),
+            "refund_unmatched": _round(unmatched.get((month, cat), 0.0)),
+            "count": cat_totals["count"],
+        })
+    out.sort(key=lambda r: (r["month"], r["category"]))
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
@@ -344,7 +429,17 @@ def get_summary():
     savings_rate = ((income - monthly_avg) / income * 100) if income else 0
 
     dates = sorted(t["date"] for t in txns if t.get("date"))
+    # Freshness stamp: the newest parse time or transaction date in
+    # the data behind every figure below.
+    stamps = [t.get("parsed_at") for t in txns if t.get("parsed_at")]
+    stamps += dates[-1:] if dates else []
+    subscriptions = _detected_subscriptions(txns)
     return {
+        "data_as_of": max(stamps) if stamps else None,
+        "rules_version": RULES_VERSION,
+        "monthly_rows": _monthly_rows(txns),
+        "subscriptions": subscriptions,
+        "subscriptions_count": len(subscriptions),
         # Headline is NET spend: debits - refunds - cashback - reversals,
         # summed from per-card totals rounded to rupees (see
         # _headline_totals) so Overview and Cards reconcile exactly.
@@ -569,43 +664,7 @@ def get_categories():
 @_cached("monthly")
 def get_monthly():
     """Per month+category typed totals; ``total`` is net spend."""
-    txns = db.all_transactions()
-    category_by_id, matched_refunds = _effective_categories(txns)
-    grouped = _group_totals(
-        txns,
-        lambda t: (_month_of(t.get("date")),
-                   category_by_id.get(t.get("id")) or "Miscellaneous")
-        if _month_of(t.get("date")) else None,
-    )
-    unmatched = defaultdict(float)
-    for t in txns:
-        if normalize_type(t) == "unmatched_credit":
-            key = (_month_of(t.get("date")),
-                   category_by_id.get(t.get("id")) or "Refunds")
-            unmatched[key] += abs(t.get("amount") or 0)
-    out = []
-    for (month, cat), cat_totals in grouped.items():
-        out.append({
-            "month": month,
-            "category": cat,
-            "total": _round(cat_totals["net_spend"]),
-            "net_spend": _round(cat_totals["net_spend"]),
-            "gross_spend": _round(cat_totals["gross_spend"]),
-            "refunds": _round(cat_totals["refunds"]),
-            "cashback": _round(cat_totals["cashback"]),
-            "reversals": _round(cat_totals["reversals"]),
-            "credits": _round(cat_totals["credits"]),
-            "fees": _round(cat_totals["fees"]),
-            "interest": _round(cat_totals["interest"]),
-            "payments": _round(cat_totals["payments"]),
-            "unmatched_credits": _round(cat_totals.get("unmatched_credits", 0.0)),
-            "net_cost": _round(cat_totals["net_cost"]),
-            "refund_unmatched": _round(unmatched.get((month, cat), 0.0)),
-            "count": cat_totals["count"],
-        })
-    out.sort(key=lambda r: (r["month"], r["category"]))
-    return out
-
+    return _monthly_rows(db.all_transactions())
 
 @app.get("/api/merchants")
 @_cached("merchants")
@@ -970,28 +1029,14 @@ def get_insights():
             "amount": None,
         })
 
-    # Rule 3: recurring same-merchant ±10% appearing monthly >= 3 times -> subscription.
-    merchant_months = defaultdict(list)  # name -> list of (month, amount)
-    for t in txns:
-        if normalize_type(t) != "debit":
-            continue
-        name = (t.get("description") or "").strip().lower()
-        m = _month_of(t["date"])
-        if name and m:
-            merchant_months[name].append((m, t.get("amount") or 0))
-    for name, entries in merchant_months.items():
-        by_month = defaultdict(float)
-        for m, amt in entries:
-            by_month[m] += amt
-        if len(by_month) >= 3:
-            amounts = list(by_month.values())
-            avg = sum(amounts) / len(amounts)
-            if avg > 0 and all(abs(a - avg) <= 0.10 * avg for a in amounts):
-                insights.append({
-                    "level": "amber",
-                    "message": f"🔁 Detected subscription: '{name}' recurring {len(by_month)} months (~₹{avg:,.0f}/mo)",
-                    "amount": _round(avg),
-                })
+    # Rule 3: recurring same-merchant ±10% appearing monthly >= 3
+    # times -> subscription. Same helper /api/summary counts with.
+    for sub in _detected_subscriptions(txns):
+        insights.append({
+            "level": "amber",
+            "message": f"🔁 Detected subscription: '{sub['name']}' recurring {sub['months']} months (~₹{sub['monthly_amount']:,.0f}/mo)",
+            "amount": sub["monthly_amount"],
+        })
 
     # Rule 4: medical transactions > 5000 -> likely one-time.
     for t in txns:

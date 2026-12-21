@@ -216,6 +216,16 @@ def test_due_soon_latest_per_card_sorted(fresh_db):
                                    due_date="2026-05-20"))
     db.upsert_statement(_statement("ancient.pdf", card="Ancient Card",
                                    due_date="2025-01-01"))
+    # Partial payments make the status known; unknown-status
+    # statements are excluded from Due Soon.
+    db.insert_transactions([
+        {**_row(description="PAYMENT RECEIVED", amount=1000.0,
+                date="2026-05-10"), "txn_type": "payment", "is_credit": 1},
+        {**_row(description="PAYMENT RECEIVED", amount=1000.0,
+                date="2026-05-10", card="Other Card",
+                source_file="other-b.pdf"),
+         "txn_type": "payment", "is_credit": 1},
+    ])
     due = db.get_due_soon(today="2026-05-15")
     assert [(d["card"], d["due_date"], d["days_until"]) for d in due] == [
         ("Other Card", "2026-05-20", 5),
@@ -241,6 +251,11 @@ def test_api_statements_and_summary_due_soon(fresh_db):
         _row(description="SWIGGY", amount=300.0, date="2026-05-03"),
     ])
     db.upsert_statement(_statement(due_date="2999-05-28"))
+    db.insert_transactions([
+        {**_row(description="PAYMENT RECEIVED", amount=1000.0,
+                date="2026-05-10", source_file="statement-b.pdf"),
+         "txn_type": "payment", "is_credit": 1},
+    ])
     statements = main.get_statements(card=None)
     assert len(statements) == 1 and statements[0]["card"] == "Example Card"
     summary = main.get_summary()

@@ -270,13 +270,14 @@ def test_rent_platform_rows_never_emi():
     assert data["summary"]["monthly_outflow"] == 0
 
 
-def test_rent_row_in_statement_emi_section_still_confirmed():
-    # The statement's own EMI section is ground truth and overrides the
-    # rent exclusion.
-    meta = detect_emi(row(1, "2026-02-05", "REDGIRRAFFE EMI", 25000,
-                          section="emi", emi_flag=1))
+def test_rent_row_in_statement_emi_section_still_excluded():
+    # Rent exclusion applies whatever section the row was printed in;
+    # only explicit merchant-EMI / loan-account wording overrides it.
+    assert detect_emi(row(1, "2026-02-05", "REDGIRRAFFE EMI", 25000,
+                          section="emi", emi_flag=1)) is None
+    meta = detect_emi(row(2, "2026-02-05", "MER EMI REDGIRRAFFE 123456",
+                          25000, section="emi", emi_flag=1))
     assert meta is not None and meta["confidence"] == "confirmed"
-    assert "statement EMI section" in meta["signals"]
 
 
 def test_recurring_same_amount_subscription_not_emi():

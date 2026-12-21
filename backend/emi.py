@@ -13,10 +13,13 @@ tagging) fall back to those description heuristics, badge-only rows
 being merely *possible*. Amount size, repeated merchants and
 split-looking rows never qualify on their own — recurring same-amount
 monthly payments are a rent/subscription pattern, not an EMI. Rent
-payments (rent platforms and rent/maintenance descriptors) are never
-EMIs outside a statement EMI section, however strong the description
-signals look: rent rows routinely carry an EMI badge plus a long
-payment reference, which otherwise reads as a loan account reference.
+payments (rent platforms and rent/maintenance descriptors, including
+rent paid through bill-payment channels) are never EMIs, whatever
+section they were printed in, however strong the description signals
+look: rent rows routinely carry an EMI badge plus a long payment
+reference, which otherwise reads as a loan account reference. Only an
+explicit merchant-EMI / loan-account wording overrides the rent
+exclusion.
 Plans are a
 *derived view* over stored transactions — there
 is no separate ``emi_plans`` table to keep in sync, so exclusions and
@@ -87,6 +90,12 @@ _LOAN_REF_RE = re.compile(
 # "MER EMI" is statement wording for a merchant-EMI instalment debit —
 # explicit on its own, with or without a following reference number.
 _MERCHANT_EMI_RE = re.compile(r"\bMER\s+EMI\b", re.IGNORECASE)
+# Wording strong enough to override the rent exclusion: an explicit
+# merchant-EMI debit or a loan-account reference. A bare EMI badge
+# plus a long payment reference is NOT enough — rent rows carry both.
+_STRONG_EMI_RE = re.compile(
+    r"\bMER\s+EMI\b|\bSMART\s+EMI\b[^0-9]{0,16}\d{4,}\b"
+    r"|\bLOAN\s*(?:A/C|AC|ACCOUNT|NO\.?|NUMBER)\b", re.IGNORECASE)
 # "INT" rows are the interest component of an EMI, printed as their own
 # row (often just "INT <reference>"), not separate spend or a fee.
 _INT_ROW_RE = re.compile(
@@ -116,7 +125,13 @@ _RENT_RE = re.compile(
     r"|\bhouse\s+rent\b|\brent\s+payment\b|\bmonthly\s+rent\b"
     r"|\brent\s+for\s+(?:the\s+)?(?:month|flat|house|apartment)\b"
     r"|\bsociety\s+maintenance\b"
-    r"|\bmaintenance\s+(?:charges|charge|fee|payment)\b",
+    r"|\bmaintenance\s+(?:charges|charge|fee|payment)\b"
+    # Any standalone "rent" wording, landlord/lease descriptors, and
+    # rent paid through a bill-payment channel (BBPS and friends),
+    # whose descriptors otherwise carry no rent-platform name.
+    r"|\brent\b|\blandlord\b|\blease\s+(?:rent|payment)\b"
+    r"|\bbbPS\b[^\n]{0,40}\b(?:rent|landlord|lease|maintenance)\b"
+    r"|\b(?:rent|landlord|lease|maintenance)\b[^\n]{0,40}\bbbPS\b",
     re.IGNORECASE)
 
 
@@ -199,10 +214,13 @@ def detect_emi(row):
     in_emi_section = section == "emi" or flag in (1, True, "1")
     known_non_emi = (section in ("transactions", "other")
                      or flag in (0, False, "0"))
-    if not in_emi_section and is_rent_payment(text):
-        # Rent is never an EMI on description signals alone — the EMI
-        # badge + payment reference on rent rows is a known false
-        # positive. Only the statement's own EMI section overrides.
+    category = (row.get("category") or "").strip().lower()
+    if (is_rent_payment(text) or category == "rent") \
+            and not _STRONG_EMI_RE.search(text):
+        # Rent is never an EMI — not on description signals and not
+        # because the row was printed in a statement EMI section
+        # (rent platforms' debits land there too). Only explicit
+        # merchant-EMI / loan-account wording overrides.
         return None
     has_token = bool(_EMI_RE.search(text) or _INSTALMENT_RE.search(text)
                      or _FORECLOSURE_RE.search(text)
@@ -489,6 +507,25 @@ def build_emi_plans(transactions, today=None, reviews=None):
             status = "active"
         else:
             status = "unknown"
+        # Next expected instalment: never in the past for an active
+        # plan. Advance month by month toward the current month, but
+        # not past the remaining instalments — if the remaining count
+        # runs out before reaching the present, the plan has most
+        # likely ended (or its rows stopped being parsed), so its
+        # status is unknown rather than active with a stale date.
+        next_expected_month = None
+        if status == "active":
+            candidate = _month_add(last_month, 1)
+            current_month = today.strftime("%Y-%m")
+            steps = 0
+            cap = remaining if remaining is not None else 120
+            while candidate < current_month and steps < cap:
+                candidate = _month_add(candidate, 1)
+                steps += 1
+            if candidate >= current_month:
+                next_expected_month = candidate
+            else:
+                status = "unknown"
 
         plan_id = hashlib.sha256(f"{card}|{merchant_key}".encode()).hexdigest()[:12]
         confidences = {m["confidence"] for _, m in entries}
@@ -528,9 +565,7 @@ def build_emi_plans(transactions, today=None, reviews=None):
             ),
             "first_seen": min(r["date"] for r, _ in entries),
             "last_seen": last_seen,
-            "next_expected_month": (
-                _month_add(last_month, 1) if remaining != 0 else None
-            ),
+            "next_expected_month": next_expected_month,
             "counter_reset": counter_reset,
             "schedule": schedule,
             "double_count_risk": _double_count_risk(
@@ -563,7 +598,8 @@ def build_emi_plans(transactions, today=None, reviews=None):
     # next expected month. Plans with unknown remaining are not projected.
     projected = defaultdict(float)
     for plan in plans:
-        if plan["status"] != "active" or not plan["remaining_instalments"]:
+        if (plan["status"] != "active" or not plan["remaining_instalments"]
+                or not plan["next_expected_month"]):
             continue
         for i in range(min(plan["remaining_instalments"], 24)):
             projected[_month_add(plan["next_expected_month"], i)] += plan["monthly_amount"]

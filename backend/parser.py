@@ -2155,8 +2155,21 @@ def extract_statement_summary(text, card=None):
         if amounts:
             credit_limit = max([credit_limit or 0] + amounts)
 
+    # Sanity: a minimum due above the total due (or negative) is an
+    # extraction error (columns read in the wrong order, a credit-limit
+    # figure picked up, ...). Report it as unknown rather than
+    # showing an impossible minimum.
+    minimum_due_unknown = False
+    if minimum_due is not None and (
+            minimum_due < 0
+            or (total_due is not None and total_due >= 0
+                and minimum_due > total_due)):
+        minimum_due = None
+        minimum_due_unknown = True
+
     month_source = period_end or statement_date
     return {
+        "minimum_due_unknown": minimum_due_unknown,
         "credit_limit": credit_limit,
         "card": card,
         "no_transactions_text": bool(re.search(
@@ -2298,6 +2311,7 @@ def build_statement_record(summary, transactions, card=None, source_file=None,
         "statement_date": summary.get("statement_date"),
         "total_due": total_due,
         "minimum_due": summary.get("minimum_due"),
+        "minimum_due_unknown": bool(summary.get("minimum_due_unknown")),
         "due_date": summary.get("due_date"),
         "parsed_total": parsed_total,
         "parsed_gross": round(totals["gross_spend"], 2),

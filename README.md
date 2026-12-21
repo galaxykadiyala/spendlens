@@ -185,8 +185,8 @@ python fetch_statements.py --include-year-end  # also fetch HDFC Year-End (see w
 
 Only monthly **credit-card** statements are fetched: a subject must carry a
 card marker (card name or "credit card" — Standard Chartered's card
-eStatements from Global.E-Statement-IN@sc.com carry an `IN-CC` marker in
-the subject ID instead, which counts), so bank-account statements (HDFC
+eStatements carry an `IN-CC` marker in the subject ID instead,
+which counts), so bank-account statements (HDFC
 Combined Email Statement, ICICI Bank Statement, …), HDFC Year-End summaries
 (unless `--include-year-end`), payment/alert mail, and non-statement
 attachments (Most Important Terms & Conditions / MITC / key facts) are
@@ -228,7 +228,7 @@ done
 
 ```bash
 python parse.py --folder ./data/statements              # parse new files (idempotent)
-python parse.py --folder ./data/statements --income 218000   # set monthly income
+python parse.py --folder ./data/statements --income 100000   # set monthly income
 python parse.py --folder ./data/statements --clear      # wipe DB and re-parse everything
 python parse.py --folder ./data/statements --verbose    # DEBUG logging (which strategy won)
 python parse.py --folder ./data/statements --workers 8  # parallel parsing workers

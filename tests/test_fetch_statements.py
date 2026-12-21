@@ -77,17 +77,17 @@ def test_manifest_roundtrip(tmp_path, monkeypatch):
 
 
 IDENTITY = {
-    "name": "Galaxy Kadiyala",
-    "dob": fs.datetime(1990, 5, 17).date(),
-    "last_digits": {"hsbc": "123456", "hdfc": "3143"},
+    "name": "Asha Rao",
+    "dob": fs.datetime(1988, 3, 9).date(),
+    "last_digits": {"hsbc": "123456", "hdfc": "9876"},
 }
 
 
 def test_candidate_formats():
-    assert "GALA1705" in fs.candidate_passwords("hdfc", IDENTITY)
-    assert "17051990123456" in fs.candidate_passwords("hsbc", IDENTITY)
-    assert "gala1705" in fs.candidate_passwords("icici", IDENTITY)
-    assert "17051990" in fs.candidate_passwords("idfc", IDENTITY)
+    assert "ASHA0903" in fs.candidate_passwords("hdfc", IDENTITY)
+    assert "09031988123456" in fs.candidate_passwords("hsbc", IDENTITY)
+    assert "asha0903" in fs.candidate_passwords("icici", IDENTITY)
+    assert "09031988" in fs.candidate_passwords("idfc", IDENTITY)
     assert len(fs.candidate_passwords("hdfc", IDENTITY)) <= 48
     assert fs.candidate_passwords("hdfc", None) == []
 
@@ -95,18 +95,18 @@ def test_candidate_formats():
 def test_hint_parsing():
     hint = ("The password is the first four letters of your name in capital "
             "followed by date and month of birth.")
-    assert fs.hint_candidates(hint, IDENTITY, "hdfc")[0] == "GALA1705"
+    assert fs.hint_candidates(hint, IDENTITY, "hdfc")[0] == "ASHA0903"
     hint2 = ("Password: your date of birth in DDMMYYYY format followed by "
              "last 6 digits of your card.")
-    assert fs.hint_candidates(hint2, IDENTITY, "hsbc")[0] == "17051990123456"
+    assert fs.hint_candidates(hint2, IDENTITY, "hsbc")[0] == "09031988123456"
     assert fs.hint_candidates("no hint here", IDENTITY, "hdfc") == []
 
 
 @pytest.mark.parametrize("bank,password", [
-    ("hdfc", "GALA1705"),          # HDFC-style name4 + DDMM
-    ("hsbc", "17051990123456"),    # HSBC-style DOB + last6
-    ("idfc", "17051990"),          # DOB only
-    ("icici", "gala1705"),         # lower name4 + DDMM
+    ("hdfc", "ASHA0903"),          # HDFC-style name4 + DDMM
+    ("hsbc", "09031988123456"),    # HSBC-style DOB + last6
+    ("idfc", "09031988"),          # DOB only
+    ("icici", "asha0903"),         # lower name4 + DDMM
 ])
 def test_derived_unlock(tmp_path, bank, password):
     src = tmp_path / f"{bank}_locked.pdf"
@@ -120,7 +120,7 @@ def test_derived_unlock(tmp_path, bank, password):
 
 def test_wrong_identity_fails_gracefully(tmp_path):
     src = tmp_path / "hdfc_locked.pdf"
-    make_pdf(src, password="GALA1705")
+    make_pdf(src, password="ASHA0903")
     wrong = dict(IDENTITY, dob=fs.datetime(1985, 1, 2).date())
     assert fs.unlock_pdf(src, tmp_path / "o.pdf",
                          fs.candidate_passwords("hdfc", wrong)) == "wrong password"
@@ -134,7 +134,7 @@ def test_explicit_password_still_wins(tmp_path):
 
 
 def test_identity_from_env():
-    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
+    env = {"STATEMENT_NAME": "Asha Rao", "STATEMENT_DOB": "1988-03-09",
            "CARD_LAST6_HSBC": "123456"}
     ident = fs.identity_from_env(env)
     assert ident["last_digits"]["hsbc"] == "123456"
@@ -147,11 +147,11 @@ def test_identity_from_env():
 def test_env_parsing_quotes_and_placeholders():
     env = fs.parse_env_text(
         '# comment\nGMAIL_ADDRESS="a@gmail.com"\n'
-        "GMAIL_APP_PASSWORD='abcd efgh'\nSTATEMENT_NAME=  Galaxy Kadiyala \n"
+        "GMAIL_APP_PASSWORD='abcd efgh'\nSTATEMENT_NAME=  Asha Rao \n"
         "EMPTY=\nPLACEHOLDER=you@gmail.com\n")
     assert env["GMAIL_ADDRESS"] == "a@gmail.com"
     assert env["GMAIL_APP_PASSWORD"] == "abcd efgh"
-    assert env["STATEMENT_NAME"] == "Galaxy Kadiyala"
+    assert env["STATEMENT_NAME"] == "Asha Rao"
     assert env["EMPTY"] == "" and env["PLACEHOLDER"] == ""
 
 
@@ -164,16 +164,16 @@ def test_imap_missing_var_named(monkeypatch):
 
 def test_imap_login_error_message_is_specific_and_masked():
     msg = fs.imap_login_error_message(
-        "galaxy@example.com", "abcdefghijklmnop",
+        "user@example.com", "abcdefghijklmnop",
         fs.imaplib.IMAP4.error(
             "[AUTHENTICATIONFAILED] Invalid credentials (Failure)"))
-    assert "g***@example.com" in msg
+    assert "u***@example.com" in msg
     assert "16 chars" in msg
     assert "AUTHENTICATIONFAILED" in msg
     assert "revoked" in msg
     assert "abcdefghijklmnop" not in msg
     short = fs.imap_login_error_message(
-        "galaxy@example.com", "short", fs.imaplib.IMAP4.error("nope"))
+        "user@example.com", "short", fs.imaplib.IMAP4.error("nope"))
     assert "5 chars" in short and "length is wrong" in short
     assert "short" not in short.split("Gmail said:")[0]
 
@@ -187,16 +187,16 @@ def test_setup_reprompts_empty_then_saves(tmp_path, capsys):
     env_path = tmp_path / ".env"
     env_path.write_text("GMAIL_ADDRESS=\nGMAIL_APP_PASSWORD=\n")
     inp, gp = _setup_inputs(
-        ["", "Galaxy Kadiyala", "galaxy@example.com"],
-        ["1990-05-17", "abcd efgh ijkl mnop"] + [""] * 12)
+        ["", "Asha Rao", "user@example.com"],
+        ["1988-03-09", "abcd efgh ijkl mnop"] + [""] * 12)
     updates = fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
     saved = fs.parse_env_text(env_path.read_text())
-    assert saved["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert saved["GMAIL_ADDRESS"] == "user@example.com"
     assert saved["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"  # spaces stripped
-    assert updates["STATEMENT_NAME"] == "Galaxy Kadiyala"
+    assert updates["STATEMENT_NAME"] == "Asha Rao"
     out = capsys.readouterr().out
-    assert "g***@example.com" in out and "16 chars" in out
-    assert "abcdefghijklmnop" not in out and "1990-05-17" not in out
+    assert "u***@example.com" in out and "16 chars" in out
+    assert "abcdefghijklmnop" not in out and "1988-03-09" not in out
 
 
 def test_setup_aborts_on_blank_required_without_writing(tmp_path):
@@ -211,8 +211,8 @@ def test_setup_aborts_on_blank_required_without_writing(tmp_path):
 def test_setup_keeps_existing_valid_values(tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_text(
-        "STATEMENT_NAME=Galaxy Kadiyala\nSTATEMENT_DOB=1990-05-17\n"
-        "GMAIL_ADDRESS=galaxy@example.com\nGMAIL_APP_PASSWORD=abcdefghijklmnop\n")
+        "STATEMENT_NAME=Asha Rao\nSTATEMENT_DOB=1988-03-09\n"
+        "GMAIL_ADDRESS=user@example.com\nGMAIL_APP_PASSWORD=abcdefghijklmnop\n")
     inp, gp = _setup_inputs(["", ""], ["", ""] + [""] * 12)
     fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
     saved = fs.parse_env_text(env_path.read_text())
@@ -220,22 +220,22 @@ def test_setup_keeps_existing_valid_values(tmp_path):
 
 
 def test_per_card_identity_and_candidates():
-    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
-           "CARD_LAST6_IDFC_POWER_PLUS": "111935",
-           "CARD_LAST6_IDFC_SELECT": "222352",
-           "CARD_LAST6_HDFC_DINERS_BLACK": "333143",
-           "CARD_LAST6_HDFC_SWIGGY": "444889"}
+    env = {"STATEMENT_NAME": "Asha Rao", "STATEMENT_DOB": "1988-03-09",
+           "CARD_LAST6_IDFC_POWER_PLUS": "111111",
+           "CARD_LAST6_IDFC_SELECT": "222222",
+           "CARD_LAST6_HDFC_DINERS_BLACK": "333333",
+           "CARD_LAST6_HDFC_SWIGGY": "444444"}
     ident = fs.identity_from_env(env)
-    assert ident["card_digits"]["IDFC_POWER_PLUS"] == "111935"
-    assert ident["card_digits"]["IDFC_SELECT"] == "222352"
+    assert ident["card_digits"]["IDFC_POWER_PLUS"] == "111111"
+    assert ident["card_digits"]["IDFC_SELECT"] == "222222"
     # Detected card's digits come first in DOB+digits candidates.
     cands = fs.candidate_passwords(
         "idfc", ident, subject="Your IDFC FIRST Select Credit Card Statement")
-    assert "17051990222352" in cands
-    assert cands.index("17051990222352") < cands.index("17051990111935")
+    assert "09031988222222" in cands
+    assert cands.index("09031988222222") < cands.index("09031988111111")
     # Unknown card: both siblings tried, bounded.
     cands = fs.candidate_passwords("idfc", ident, filename="idfc_statement.pdf")
-    assert "17051990111935" in cands and "17051990222352" in cands
+    assert "09031988111111" in cands and "09031988222222" in cands
     assert len(cands) <= 72
     assert fs.detect_card("HDFC Diners Black statement", "hdfc") == "HDFC_DINERS_BLACK"
     assert fs.detect_card("Swiggy HDFC statement", "hdfc") == "HDFC_SWIGGY"
@@ -243,10 +243,10 @@ def test_per_card_identity_and_candidates():
 
 
 def test_legacy_bank_last6_still_works():
-    env = {"STATEMENT_NAME": "Galaxy Kadiyala", "STATEMENT_DOB": "1990-05-17",
+    env = {"STATEMENT_NAME": "Asha Rao", "STATEMENT_DOB": "1988-03-09",
            "CARD_LAST6_HSBC": "123456"}
     ident = fs.identity_from_env(env)
-    assert "17051990123456" in fs.candidate_passwords("hsbc", ident)
+    assert "09031988123456" in fs.candidate_passwords("hsbc", ident)
 
 
 def test_loader_realistic_setup_file(tmp_path):
@@ -256,31 +256,31 @@ def test_loader_realistic_setup_file(tmp_path):
     env_path.write_text(
         "CARD_LAST6_IDFC_POWER_PLUS=111935\n"
         "CARD_LAST6_IDFC_SELECT=222352\n"
-        "GMAIL_ADDRESS=galaxy@example.com\n"
+        "GMAIL_ADDRESS=user@example.com\n"
         "GMAIL_APP_PASSWORD=abcdefghijklmnop\n"
-        "STATEMENT_DOB=1990-05-17\n"
-        "STATEMENT_NAME=GALAXY KADIYALA\n")
+        "STATEMENT_DOB=1988-03-09\n"
+        "STATEMENT_NAME=ASHA RAO\n")
     environ = {}
     fs.load_local_env(env_path, environ)
-    assert environ["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert environ["GMAIL_ADDRESS"] == "user@example.com"
     assert environ["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"
-    assert environ["STATEMENT_NAME"] == "GALAXY KADIYALA"
+    assert environ["STATEMENT_NAME"] == "ASHA RAO"
 
 
 def test_loader_crlf_bom_export_quotes(tmp_path):
     env_path = tmp_path / ".env"
     env_path.write_bytes(
-        b"\xef\xbb\xbfexport GMAIL_ADDRESS='galaxy@example.com'\r\n"
+        b"\xef\xbb\xbfexport GMAIL_ADDRESS='user@example.com'\r\n"
         b'GMAIL_APP_PASSWORD="abcd efgh ijkl mnop"\r\n'
-        b"STATEMENT_NAME = GALAXY KADIYALA \r\n")
+        b"STATEMENT_NAME = ASHA RAO \r\n")
     environ = {"GMAIL_ADDRESS": ""}  # empty shell var must not shadow .env
     fs.load_local_env(env_path, environ)
-    assert environ["GMAIL_ADDRESS"] == "galaxy@example.com"
+    assert environ["GMAIL_ADDRESS"] == "user@example.com"
     assert environ["GMAIL_APP_PASSWORD"] == "abcd efgh ijkl mnop"
-    assert environ["STATEMENT_NAME"] == "GALAXY KADIYALA"
+    assert environ["STATEMENT_NAME"] == "ASHA RAO"
 
 
-# --- statement filtering: Galaxy's real mailbox noise --------------------- #
+# --- statement filtering: common mailbox noise -------------------------- #
 
 def test_classify_subject_excludes_non_card_statements():
     # HDFC bank-account statement, not a credit card
@@ -302,7 +302,7 @@ def test_classify_subject_excludes_non_card_statements():
     assert fs.is_statement_subject(
         "Your HSBC Credit Card statement (HSBC LIVE+ CREDIT CARD)")
     assert fs.is_statement_subject(
-        "Your Axis Bank Amex Privilege Credit Card Statement ending XX9740")
+        "Your Axis Bank Amex Privilege Credit Card Statement ending XX1234")
 
 
 def test_axis_one_glance_is_horizon_statement():
@@ -321,7 +321,7 @@ def test_statement_attachment_filter():
     assert fs.is_statement_attachment("20260304.pdf")
     assert fs.is_statement_attachment("Credit Card Statement.pdf")
     assert fs.is_statement_attachment(
-        "0036XXXXXXXXXX43_13-12-2025_280.pdf")
+        "1234XXXXXXXXXX56_13-12-2025_280.pdf")
 
 
 def test_fetch_summary_groups_and_caps(capsys):
@@ -346,7 +346,7 @@ def test_fetch_summary_groups_and_caps(capsys):
 
 
 def test_icici_bank_account_statement_excluded():
-    # Galaxy's real example: savings-account statement, not the card.
+    # Savings-account statement, not the card.
     keep, reason = fs.classify_subject(
         "ICICI Bank Statement from October 01, 2026 to October 31, 2026",
         bank="icici")
@@ -378,16 +378,16 @@ def test_icici_bank_account_statement_excluded():
 
 
 def test_sc_estatement_detected_by_in_cc_marker():
-    # Galaxy's real SC mail: no "credit card" wording anywhere; the
-    # IN-CC marker in the ID identifies it as a card statement.
+    # No "credit card" wording; the IN-CC marker in the ID
+    # identifies it as a card statement.
     subject = ("Your eStatement for Nov is now available "
-               "ID:<IN-CC-E-1123223040-2093707083>")
+               "ID:<IN-CC-E-0000000000-0000000000>")
     assert fs.bank_for_sender("Global.E-Statement-IN@sc.com") == "sc"
     assert fs.is_statement_subject(subject, bank="sc")
     assert fs.detect_card(subject, "sc") == "STANDARD_CHARTERED"
     # An account eStatement (different ID pattern) stays excluded.
     account = ("Your eStatement for Nov is now available "
-               "ID:<IN-AC-E-1123223040-2093707083>")
+               "ID:<IN-AC-E-0000000000-0000000000>")
     keep, reason = fs.classify_subject(account, bank="sc")
     assert not keep and "bank-account" in reason
 
@@ -400,8 +400,7 @@ def test_federal_card_subject_variants():
     assert fs.bank_for_sender("estatement@mail.federalbank.co.in") == "federal"
     assert fs.bank_for_sender("estatement@federalbank.com") == "federal"
     for subject in (
-        # Galaxy's exact Federal subject: has the card marker, so the
-        # earlier miss was sender/search-side, not subject-side.
+        # Card-name subject variant.
         "Federal Bank One Credit Card statement for December 2026",
         "Your Federal Bank Credit Card Statement",
         "Your Federal One e-statement for November 2026",

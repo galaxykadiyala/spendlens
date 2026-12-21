@@ -507,6 +507,83 @@ def test_search_includes_estatement_term():
                and 'SUBJECT "eStatement"' in c for c in criteria_seen)
 
 
+def test_search_is_one_query_per_bank():
+    criteria_seen = []
+
+    class SearchOnlyIMAP:
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            criteria_seen.append(args[-1])
+            # Overlapping UID across banks must be de-duplicated.
+            return "OK", [b"10 11"] if len(criteria_seen) == 1 else [b"11 12"]
+
+    lines = []
+    results = fs.search_statement_messages(
+        SearchOnlyIMAP(), ["hdfc", "hsbc", "sc"], fs.date(2025, 12, 1),
+        progress=lines.append)
+    # Exactly one SEARCH per bank, senders/subjects combined with OR,
+    # and no non-standard key Gmail rejects with BAD.
+    assert len(criteria_seen) == 3
+    for criteria in criteria_seen:
+        assert "HASATTACHMENT" not in criteria
+        assert "SINCE 01-Dec-2025" in criteria
+        assert 'SUBJECT "statement"' in criteria
+        assert 'SUBJECT "eStatement"' in criteria
+    assert 'FROM "hdfcbank.net"' in criteria_seen[0]
+    assert "OR" in criteria_seen[0]
+    assert results == [("10", "hdfc"), ("11", "hdfc"), ("12", "hsbc")]
+    assert any("searching hdfc" in line for line in lines)
+    assert any("sc: 0 candidate" in line for line in lines)
+
+
+def test_search_retries_after_protocol_error_with_reconnect():
+    import imaplib as _imaplib
+
+    class DroppingIMAP:
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            raise _imaplib.IMAP4.abort("Too many protocol errors")
+
+    class GoodIMAP:
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            return "OK", [b"42"]
+
+    sleeps, holder = [], {}
+    results = fs.search_statement_messages(
+        DroppingIMAP(), ["hdfc"], fs.date(2025, 12, 1),
+        reconnect=GoodIMAP, sleep=sleeps.append, conn_holder=holder)
+    assert results == [("42", "hdfc")]
+    assert sleeps == [2]
+    assert isinstance(holder["conn"], GoodIMAP)
+
+
+def test_search_persistent_failure_raises_clear_error():
+    import imaplib as _imaplib
+    import pytest as _pytest
+
+    class DroppingIMAP:
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            raise _imaplib.IMAP4.abort("Too many protocol errors")
+
+    with _pytest.raises(fs.ImapSearchError):
+        fs.search_statement_messages(
+            DroppingIMAP(), ["hdfc"], fs.date(2025, 12, 1),
+            sleep=lambda *_: None)
+    message = fs.imap_search_error_message("Too many protocol errors")
+    assert "not a password problem" in message
+    assert "--bank" in message
+
+
 # --- fetch performance: scan must not download bodies --------------------- #
 
 import base64 as _b64

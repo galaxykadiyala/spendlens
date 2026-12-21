@@ -167,11 +167,9 @@ BANKS = {
         "env": "PDF_PASSWORD_FEDERAL",
     },
     "sc": {
-        # Card eStatements come from Global.E-Statement-IN@sc.com with
-        # subjects like "Your eStatement for Nov is now available
-        # ID:<IN-CC-E-...>" — no "credit card" wording; the IN-CC marker
-        # in the ID is what identifies them as card (not account)
-        # statements. See CARD_SUBJECT_PATTERNS.
+        # Card eStatement subjects may have no "credit card" wording;
+        # the IN-CC marker in the subject ID identifies them as card
+        # (not account) statements. See CARD_SUBJECT_PATTERNS.
         "senders": ["global.e-statement-in@sc.com", "sc.com",
                     "standardchartered.com", "sc.bank.in"],
         "filename_markers": ["stanchart", "standardchartered", "scstatement"],
@@ -1393,7 +1391,7 @@ def run_setup(env_path=None, input_fn=input, getpass_fn=None, max_attempts=3):
         return (value, "") if len(value) >= 8 else \
             ("", "App password looks empty/too short (it is 16 characters).")
 
-    ask_required("STATEMENT_NAME", "Name as on card (e.g. GALAXY KADIYALA): ",
+    ask_required("STATEMENT_NAME", "Name as on card (e.g. ASHA RAO): ",
                  False, v_name, lambda v: f"{len(v)} chars")
     ask_required("STATEMENT_DOB", "Date of birth YYYY-MM-DD (hidden): ",
                  True, v_dob, lambda v: "hidden")

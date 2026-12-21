@@ -7,7 +7,7 @@ rich summary. Behaves identically for 1 file or 100.
 
 Usage:
     python parse.py --folder ./data/statements
-    python parse.py --folder ./data/statements --income 218000
+    python parse.py --folder ./data/statements --income 100000
     python parse.py --folder ./data/statements --clear
     python parse.py --folder ./data/statements --verbose
     python parse.py --folder ./data/statements --workers 8

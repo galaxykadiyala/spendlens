@@ -1210,8 +1210,11 @@ def _candidates_for_digits(bank, identity, hint, digits, first, last,
         "hdfc": [("name4-upper+DDMM", f4u + d["DDMM"]),
                  ("name4-lower+DDMM", f4l + d["DDMM"])],
         # HSBC India formats seen in statement mail over the years:
-        # DOB+last6, and the older last4 + name4(lower) + DDMM.
-        "hsbc": [("DOB+last6", d["DDMMYYYY"] + last6),
+        # DDMMYY+last6, DOB+last6, and the older last4 + name4(lower) + DDMM.
+        "hsbc": [("DDMMYY+last6", d["DDMMYY"] + last6),
+                 ("DDMMYY+last4", d["DDMMYY"] + last4),
+                 ("last6+DDMMYY", last6 + d["DDMMYY"]),
+                 ("DOB+last6", d["DDMMYYYY"] + last6),
                  ("DOB+last4", d["DDMMYYYY"] + last4),
                  ("last4+name4-lower+DDMM", last4 + f4l + d["DDMM"]),
                  ("last4+name4-upper+DDMM", last4 + f4u + d["DDMM"]),
@@ -1230,7 +1233,9 @@ def _candidates_for_digits(bank, identity, hint, digits, first, last,
                  ("name4-lower+DDMM", f4l + d["DDMM"])],
         # IDFC FIRST: reports vary by channel; cover the published
         # name/DOB combinations plus card-digit combinations.
-        "idfc": [("name4-upper+DDMM", f4u + d["DDMM"]),
+        "idfc": [("DDMM", d["DDMM"]),
+                 ("MMDD", d["MMDD"]),
+                 ("name4-upper+DDMM", f4u + d["DDMM"]),
                  ("name4-upper+DOB", f4u + d["DDMMYYYY"]),
                  ("DOB", d["DDMMYYYY"]),
                  ("name4-lower+DDMM", f4l + d["DDMM"]),
@@ -1269,10 +1274,15 @@ def _candidates_for_digits(bank, identity, hint, digits, first, last,
         ("DDMM+name4-upper", d["DDMM"] + f4u),
         ("DDMM+name4-lower", d["DDMM"] + f4l),
         ("DOB", d["DDMMYYYY"]),
+        ("DDMM", d["DDMM"]),
+        ("MMDD", d["MMDD"]),
         ("DOB-YYYYMMDD", d["YYYYMMDD"]),
         ("DOB-DDMMYY", d["DDMMYY"]),
         ("DOB+last4", d["DDMMYYYY"] + last4),
         ("DOB+last6", d["DDMMYYYY"] + last6),
+        ("DDMMYY+last6", d["DDMMYY"] + last6),
+        ("DDMMYY+last4", d["DDMMYY"] + last4),
+        ("last6+DDMMYY", last6 + d["DDMMYY"]),
         ("last4+DOB", last4 + d["DDMMYYYY"]),
         ("last6+DOB", last6 + d["DDMMYYYY"]),
         ("name4-upper+last4", f4u + last4),
@@ -1288,14 +1298,17 @@ def _candidates_for_digits(bank, identity, hint, digits, first, last,
         ("name4-upper+DDMMM", f4u + d["DDMMM"]),
         ("DDMMM+name4-upper", d["DDMMM"] + f4u),
     ]
-    # Only include digit-bearing candidates when digits are configured;
-    # otherwise they collapse to misleading duplicates of name/DOB forms.
-    if not digits:
-        generic = [(label, cand) for label, cand in generic
-                   if "last" not in label]
-        known = {b: [(label, cand) for label, cand in items
-                     if "last" not in label]
-                 for b, items in known.items()}
+    # Only include digit-bearing candidates when enough digits are
+    # configured: digits[-6:] of a 4-digit value is just those 4 digits,
+    # which would silently produce a wrong candidate mislabeled last6.
+    def _digits_ok(label):
+        for need in (8, 6, 4):
+            if f"last{need}" in label:
+                return len(digits) >= need
+        return True
+    generic = [(label, cand) for label, cand in generic if _digits_ok(label)]
+    known = {b: [(label, cand) for label, cand in items if _digits_ok(label)]
+             for b, items in known.items()}
     hint_labeled = [("email-hint", cand) for cand in
                     hint_candidates(hint, identity, bank, digits=digits)]
     return hint_labeled + known.get(bank, []) + generic
@@ -1362,11 +1375,11 @@ def hint_candidates(hint, identity, bank, digits=None):
 
     digits_bit = ""
     if re.search(r"last (eight|8) digits", h):
-        digits_bit = last8
+        digits_bit = last8 if len(digits) >= 8 else ""
     elif re.search(r"last (six|6) digits", h):
-        digits_bit = last6
+        digits_bit = last6 if len(digits) >= 6 else ""
     elif re.search(r"last (four|4) digits", h):
-        digits_bit = last4
+        digits_bit = last4 if len(digits) >= 4 else ""
 
     def _pos(*keys):
         found = [h.find(k) for k in keys if h.find(k) >= 0]
@@ -1528,11 +1541,18 @@ def unlock_all(banks, manifest, dry_run=False):
                     if label not in families:
                         families.append(label)
                 digit_sets = _digit_sets(bank, identity, entry.get("card"))
-                digit_note = (f"{max(len(x) for x in digit_sets)} card "
-                              "digits configured"
-                              if any(digit_sets) else
-                              "NO card digits configured for this bank "
-                              "(run --setup)")
+                max_digits = max((len(x) for x in digit_sets), default=0)
+                if max_digits >= 6:
+                    digit_note = f"{max_digits} card digits configured"
+                elif max_digits:
+                    digit_note = (
+                        f"only {max_digits} card digits configured — "
+                        "formats needing last 6 digits (e.g. DDMMYY+last6) "
+                        "were skipped; run --setup and enter the last 8 "
+                        "digits of the card")
+                else:
+                    digit_note = ("NO card digits configured for this bank "
+                                  "(run --setup)")
                 hint_note = ("email password hint captured"
                              if entry.get("hint") else
                              "no email password hint captured")

@@ -846,3 +846,54 @@ def test_unlock_failure_diagnostic_and_retry(tmp_path, monkeypatch, capsys):
     # Failed file is not marked done: a re-run retries it.
     stats = fs.unlock_all({"hsbc"}, {"files": {}})
     assert stats["failed"] == 1 and stats["skipped"] == 0
+
+
+def test_hsbc_ddmmyy_last6_format_first(tmp_path):
+    labeled = fs.candidate_passwords_labeled("hsbc", IDENTITY)
+    assert labeled[0] == ("DDMMYY+last6", "090388123456")
+    assert ("DDMMYY+last4", "0903883456") in labeled
+    assert ("last6+DDMMYY", "123456090388") in labeled
+    src = tmp_path / "hsbc_locked.pdf"
+    dest = tmp_path / "out.pdf"
+    make_pdf(src, password="090388123456")
+    assert fs.unlock_pdf(src, dest, fs.candidate_passwords("hsbc", IDENTITY)) == "unlocked"
+
+
+def test_last6_candidates_skipped_with_only_4_digits():
+    ident = dict(IDENTITY, last_digits={"hsbc": "3456"},
+                 card_digits={}, bank_digits={"hsbc": ["3456"]})
+    labeled = fs.candidate_passwords_labeled("hsbc", ident)
+    labels = [label for label, _ in labeled]
+    assert not any("last6" in label or "last8" in label for label in labels)
+    assert ("DDMMYY+last4", "0903883456") in labeled
+    # Hint asking for last 6 must not fabricate one from 4 digits.
+    hint = "Password: date of birth in DDMMYY format followed by last 6 digits."
+    assert "0903883456" not in fs.hint_candidates(hint, ident, "hsbc")
+
+
+def test_unlock_diagnostic_warns_only_4_digits(tmp_path, monkeypatch, capsys):
+    locked = tmp_path / "locked"
+    unlocked = tmp_path / "unlocked"
+    locked.mkdir()
+    make_pdf(locked / "hsbc_statement.pdf", password="not-derivable")
+    monkeypatch.setattr(fs, "LOCKED_DIR", locked)
+    monkeypatch.setattr(fs, "UNLOCKED_DIR", unlocked)
+    monkeypatch.setattr(fs, "identity_from_env", lambda: dict(
+        IDENTITY, card_digits={}, bank_digits={"hsbc": ["3456"]},
+        last_digits={"hsbc": "3456"}))
+    stats = fs.unlock_all({"hsbc"}, {"files": {}})
+    out = capsys.readouterr().out
+    assert stats["failed"] == 1
+    assert "only 4 card digits configured" in out
+    assert "DDMMYY+last6" in out
+    assert "last 8" in out
+
+
+def test_idfc_ddmm_only_format_first(tmp_path):
+    labeled = fs.candidate_passwords_labeled("idfc", IDENTITY)
+    assert labeled[0] == ("DDMM", "0903")
+    assert ("MMDD", "0309") in labeled
+    src = tmp_path / "idfc_locked.pdf"
+    dest = tmp_path / "out.pdf"
+    make_pdf(src, password="0903")
+    assert fs.unlock_pdf(src, dest, fs.candidate_passwords("idfc", IDENTITY)) == "unlocked"

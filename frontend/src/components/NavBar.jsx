@@ -13,6 +13,7 @@ const LINKS = [
   { to: '/transactions', label: 'Transactions' },
   { to: '/insights', label: 'Insights' },
   { to: '/review', label: 'Review Queue' },
+  { to: '/rules', label: 'Rules' },
 ]
 
 export default function NavBar() {

@@ -17,7 +17,8 @@ A dark, local dashboard with:
 - **Merchants** — top merchants by spend
 - **Rewards** — reward-point balances, trend, effective earn-rate per card, category optimizer, and a **“Which card should I use?”** picker that ranks cards for an amount + category by configured rates (observed statement rates fill gaps)
 - **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **auto-match refunds**, CSV export
-- **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review)
+- **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review), multi-select bulk categorize, and corrections learn merchant rules (opt-out checkbox) that apply retroactively with the re-tagged count shown
+- **Rules** — edit/delete your categorization rules with match-count previews, and browse the built-in keyword rules (your rules always win)
 - **Insights** — red/amber/green spending alerts
 
 ---
@@ -333,7 +334,9 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | GET | `/api/rewards/optimize` | Best card per category, where data allows |
 | POST | `/api/recategorize` | `{id, category}` or `{pattern, category}` — applies retroactively |
 | GET | `/api/review-queue` | Transactions needing categorization (Miscellaneous or confidence < 0.7) |
-| POST | `/api/bulk-categorize` | `[{id, category}]` — confirm many at once |
+| POST | `/api/bulk-categorize` | `[{id, category, learn}]` — confirm many at once; learns merchant rules unless `learn: false`, reports retroactive re-tags |
+| GET/POST/PUT/DELETE | `/api/rules` | List (user + built-in rules) / create / edit / delete categorization rules |
+| GET | `/api/rules/preview?pattern=` | How many transactions a pattern would re-tag |
 | POST | `/api/transactions/{id}/exclude` | `{excluded: true/false}` — exclude/include a row |
 | POST | `/api/transactions/auto-exclude-refunds` | Count refunds matched to original purchases (rows are not excluded; refunds net by type) |
 | POST | `/api/parse` | Re-parse the statements folder |

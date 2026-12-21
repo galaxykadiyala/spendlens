@@ -486,6 +486,58 @@ def save_override(pattern, category):
         conn.close()
 
 
+def delete_override(pattern):
+    """Delete a pattern→category override. Returns True if one existed.
+    Already-categorized transactions keep their category; only future
+    categorization stops matching the rule."""
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "DELETE FROM category_overrides WHERE pattern = ?",
+            (pattern.lower().strip(),),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def rename_override(old_pattern, new_pattern, category):
+    """Move an override to a new pattern (and category). Returns True if the
+    old pattern existed. A rule already at the new pattern is overwritten."""
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "DELETE FROM category_overrides WHERE pattern = ?",
+            (old_pattern.lower().strip(),),
+        )
+        existed = cur.rowcount > 0
+        conn.execute(
+            "INSERT INTO category_overrides (pattern, category) VALUES (?, ?) "
+            "ON CONFLICT(pattern) DO UPDATE SET category = excluded.category",
+            (new_pattern.lower().strip(), category),
+        )
+        conn.commit()
+        return existed
+    finally:
+        conn.close()
+
+
+def count_override_matches(pattern):
+    """How many transactions a pattern would retroactively re-tag."""
+    conn = connect()
+    try:
+        like = f"%{pattern.lower().strip()}%"
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM transactions "
+            "WHERE lower(description) LIKE ? OR lower(raw_description) LIKE ?",
+            (like, like),
+        ).fetchone()
+        return int(row["c"] or 0)
+    finally:
+        conn.close()
+
+
 def apply_override_retroactively(pattern, category):
     """Re-tag existing transactions whose description matches the pattern."""
     conn = connect()

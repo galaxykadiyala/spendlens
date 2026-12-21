@@ -287,3 +287,38 @@ def recategorize(pattern, category):
     """
     db.save_override(pattern, category)
     return db.apply_override_retroactively(pattern, category)
+
+
+def builtin_rules():
+    """The static keyword rules, for display in the rules editor.
+
+    User overrides (category_overrides) are checked first and always win
+    over these; built-ins are read-only in the UI.
+    """
+    return [
+        {"category": category, "keywords": list(keywords)}
+        for category, keywords in CATEGORY_RULES.items()
+    ]
+
+
+def merchant_pattern(description):
+    """The rule pattern learned from a correction to one transaction.
+
+    Uses the normalized merchant name ("RSP*SWIGGY BENGALURU IN" -> "swiggy")
+    so the rule generalizes across gateway prefixes/cities, instead of the
+    full raw description. Falls back to the raw description when
+    normalization leaves too little to match safely.
+    """
+    normalized = normalize_merchant(description or "").lower().strip()
+    if len(normalized) >= 3:
+        return normalized
+    return (description or "").strip().lower()
+
+
+def learn_from_correction(description, category):
+    """Persist a merchant rule from a user correction and apply it
+    retroactively. Returns (pattern, retroactively_updated_count)."""
+    pattern = merchant_pattern(description)
+    if not pattern:
+        return "", 0
+    return pattern, recategorize(pattern, category)

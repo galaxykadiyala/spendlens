@@ -17,6 +17,13 @@ export default function Review() {
   // Minimum amount filter (0 = no filter).
   const [minAmount, setMinAmount] = useState(0)
   const [error, setError] = useState('')
+  // Multi-select for bulk categorize.
+  const [selected, setSelected] = useState(new Set())
+  const [bulkCategory, setBulkCategory] = useState('')
+  // Learn a merchant rule from each correction (opt out to change only the
+  // selected transactions).
+  const [learn, setLearn] = useState(true)
+  const [notice, setNotice] = useState('')
 
   const load = () => {
     setLoading(true)
@@ -45,6 +52,7 @@ export default function Review() {
         setConfirmed({})
         setLeaving({})
         setTouched(new Set())
+        setSelected(new Set())
       })
       .catch(() =>
         setError('The review queue could not be fetched. Check that the backend is running, then try again.')
@@ -87,15 +95,58 @@ export default function Review() {
     }, 300)
   }
 
+  // Summarize a bulk-categorize response, incl. retroactive rule applies.
+  const reportResult = (res) => {
+    if (!res) return
+    const parts = [`Categorized ${plural(res.updated, 'transaction')}`]
+    if (res.learned?.length) {
+      parts.push(
+        `learned ${plural(res.learned.length, 'merchant rule')} ` +
+        `(${res.learned.map((l) => `“${l.pattern}” → ${l.category}`).join(', ')})`,
+      )
+      if (res.retroactive_updated) {
+        parts.push(`retroactively re-tagged ${plural(res.retroactive_updated, 'transaction')}`)
+      }
+    }
+    setNotice(parts.join(' · '))
+  }
+
   const confirmOne = async (id) => {
     const category = choices[id]
     if (!category) return
     markTouched(id)
     try {
-      await api.bulkCategorize([{ id, category }])
+      const res = await api.bulkCategorize([{ id, category, learn }])
+      reportResult(res)
       animateOut([id])
     } catch (e) {
       // Leave the card in place on failure.
+    }
+  }
+
+  const toggleSelected = (id) =>
+    setSelected((sel) => {
+      const next = new Set(sel)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+
+  const applyToSelected = async () => {
+    const items = visible
+      .filter((t) => selected.has(t.id) && bulkCategory)
+      .map((t) => ({ id: t.id, category: bulkCategory, learn }))
+    if (!items.length) return
+    setSaving(true)
+    try {
+      const res = await api.bulkCategorize(items)
+      reportResult(res)
+      animateOut(items.map((i) => i.id))
+      setSelected(new Set())
+    } catch (e) {
+      // Leave the cards in place on failure.
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -103,11 +154,12 @@ export default function Review() {
   const saveReviewed = async () => {
     const items = visible
       .filter((t) => touched.has(t.id) && choices[t.id])
-      .map((t) => ({ id: t.id, category: choices[t.id] }))
+      .map((t) => ({ id: t.id, category: choices[t.id], learn }))
     if (!items.length) return
     setSaving(true)
     try {
-      await api.bulkCategorize(items)
+      const res = await api.bulkCategorize(items)
+      reportResult(res)
       animateOut(items.map((i) => i.id))
     } catch (e) {
       // no-op
@@ -185,6 +237,58 @@ export default function Review() {
         />
       </div>
 
+      {notice && (
+        <p role="status" className="mb-4 rounded-xl border border-green/40 bg-green/[0.07] px-4 py-3 font-data text-sm text-green">
+          {notice}
+        </p>
+      )}
+
+      {/* Bulk categorize: select rows, pick one category, apply to all. */}
+      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-border/80 bg-white/[0.02] px-4 py-3">
+        <label className="flex items-center gap-2 font-data text-xs text-muted">
+          <input
+            type="checkbox"
+            aria-label="Select all visible transactions"
+            checked={visible.length > 0 && visible.every((t) => selected.has(t.id))}
+            onChange={(e) =>
+              setSelected(e.target.checked ? new Set(visible.map((t) => t.id)) : new Set())}
+            className="h-4 w-4 accent-current"
+          />
+          Select all visible
+        </label>
+        <span className="font-data text-xs text-muted">
+          {plural(selected.size, 'transaction')} selected
+        </span>
+        <select
+          value={bulkCategory}
+          onChange={(e) => setBulkCategory(e.target.value)}
+          aria-label="Category to apply to selected transactions"
+          className={`${inputClass} min-w-44 font-sora`}
+        >
+          <option value="">-- Category for selected --</option>
+          {CATEGORIES.map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={applyToSelected}
+          disabled={saving || selected.size === 0 || !bulkCategory}
+          className="rounded-lg border border-accent/50 bg-accent/15 px-4 py-2 font-sora text-sm font-semibold text-accent transition-colors hover:bg-accent/25 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Apply to selected ({selected.size})
+        </button>
+        <label className="flex items-center gap-2 font-data text-xs text-muted">
+          <input
+            type="checkbox"
+            checked={learn}
+            onChange={(e) => setLearn(e.target.checked)}
+            className="h-4 w-4 accent-current"
+          />
+          Learn merchant rules from corrections
+        </label>
+      </div>
+
       {visible.length === 0 && (
         <p className="mb-4 font-data text-sm text-muted">
           No transactions ≥ {formatRupee(minAmount)} — lower the minimum to see more.
@@ -202,7 +306,14 @@ export default function Review() {
               }`}
             >
               <div className="flex items-start justify-between gap-4">
-                <div>
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${t.description} for bulk categorize`}
+                  checked={selected.has(t.id)}
+                  onChange={() => toggleSelected(t.id)}
+                  className="mt-1.5 h-4 w-4 shrink-0 accent-current"
+                />
+                <div className="min-w-0 flex-1">
                   <div className="font-sora text-base font-semibold text-text">{t.description}</div>
                   <div className="mt-0.5 font-data text-xs text-muted">
                     {t.date} · {t.card}

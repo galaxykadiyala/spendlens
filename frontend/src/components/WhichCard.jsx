@@ -39,7 +39,7 @@ export default function WhichCard({ className = '' }) {
   return (
     <Card
       title="Which card should I use?"
-      subtitle="Ranked by configured reward rates; observed statement rates fill the gaps"
+      subtitle="Ranked by rupee value earned (points × point value), not raw points"
       className={className}
     >
       <div className="flex flex-wrap items-end gap-3">
@@ -113,6 +113,11 @@ export default function WhichCard({ className = '' }) {
                         Best
                       </span>
                     )}
+                    {r.top3 && !r.recommended && (
+                      <span className="ml-2 rounded-full border border-border px-2 py-0.5 font-sora text-[11px] text-muted">
+                        Top 3
+                      </span>
+                    )}
                     {r.points_expiry_warning && (
                       <span className="ml-2 rounded-full border border-red/40 bg-red/10 px-2 py-0.5 font-sora text-[11px] text-red">
                         points expiring soon
@@ -120,8 +125,16 @@ export default function WhichCard({ className = '' }) {
                     )}
                   </span>
                   <span className="font-data text-xs text-muted">
-                    {r.rate_per_100} pts/₹100 ({SOURCE_LABEL[r.rate_source] || r.rate_source})
-                    {' · '}≈ {formatINR(r.estimated_points)} pts
+                    {r.estimated_value_inr != null && (
+                      <strong className="text-text">≈ {formatRupee(r.estimated_value_inr)}</strong>
+                    )}
+                    {r.effective_return_pct != null && <> · {r.effective_return_pct}% back</>}
+                    {' · '}{formatINR(r.estimated_points)} pts
+                    {r.point_value_inr != null && <> @ ₹{r.point_value_inr}/pt</>}
+                    {' '}({SOURCE_LABEL[r.rate_source] || r.rate_source})
+                    {r.top3 && !r.recommended && r.value_diff_vs_best_inr > 0 && (
+                      <> · {formatRupee(r.value_diff_vs_best_inr)} less than best</>
+                    )}
                     {r.fee_waiver_remaining != null && !r.fee_waiver_met && (
                       <> · {formatRupee(r.fee_waiver_remaining)} to fee waiver</>
                     )}

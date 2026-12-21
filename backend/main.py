@@ -571,6 +571,9 @@ class CardBody(BaseModel):
     fee_waiver_period_months: Optional[int] = None
     points_balance: Optional[int] = None
     points_expiry: Optional[str] = None
+    point_value_inr: Optional[float] = None
+    cash_value_inr: Optional[float] = None
+    best_redemption: Optional[str] = None
     reward_rates: Optional[List[RewardRateBody]] = None
 
 
@@ -995,7 +998,8 @@ def get_rewards_rates():
     """Effective reward rate per card: total_points / net spend * 100."""
     summaries = db.get_points_by_card()
     txn_data = db.all_transactions()
-    configured = {c["name"]: c["reward_rates"] for c in db.list_cards()}
+    cards_by_name = {c["name"]: c for c in db.list_cards()}
+    configured = {n: c["reward_rates"] for n, c in cards_by_name.items()}
 
     spend_by_card = {
         card: v["net_spend"]
@@ -1017,6 +1021,11 @@ def get_rewards_rates():
             "configured_base_rate_per_100": next(
                 (r["rate_per_100"] for r in configured.get(card, [])
                  if not r["category"]), None),
+            "point_value_inr": cards_by_name.get(card, {}).get("point_value_inr"),
+            "best_redemption": cards_by_name.get(card, {}).get("best_redemption"),
+            "balance_value_inr": cards_by_name.get(card, {}).get("points_value_inr"),
+            "earned_value_inr": cards_by_name.get(card, {}).get("points_earned_value_inr"),
+            "base_return_pct": cards_by_name.get(card, {}).get("base_return_pct"),
         })
     return sorted(rates, key=lambda x: -x["rate_per_100"])
 
@@ -1087,6 +1096,24 @@ def get_rewards_optimize():
             "source": "configured",
         })
     return recommendations
+
+
+@app.get("/api/rewards/matrix")
+def get_rewards_matrix():
+    """Best-card matrix per category by effective return %."""
+    return db.reward_matrix()
+
+
+@app.get("/api/rewards/missed")
+def get_rewards_missed(months: int = Query(12, ge=1, le=60)):
+    """Estimated earned vs optimal-routing rewards (see assumptions)."""
+    return db.missed_earnings(months=months)
+
+
+@app.get("/api/rewards/playbook")
+def get_rewards_playbook():
+    """Routing rules + per-card redemption/caps/expiry/waiver actions."""
+    return db.reward_playbook()
 
 
 @app.get("/api/rewards/which-card")

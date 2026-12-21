@@ -13,6 +13,7 @@ import WhichCard from '../components/WhichCard'
 const EMPTY_FORM = {
   name: '', credit_limit: '', annual_fee: '', fee_waiver_threshold: '',
   fee_waiver_period_months: 12, points_balance: '', points_expiry: '',
+  point_value_inr: '', cash_value_inr: '', best_redemption: '',
   base_rate: '', category_rates: '',
 }
 
@@ -33,6 +34,9 @@ function formFromCard(c) {
     fee_waiver_period_months: c.fee_waiver_period_months ?? 12,
     points_balance: c.points_balance_source === 'configured' ? c.points_balance ?? '' : '',
     points_expiry: c.points_expiry || '',
+    point_value_inr: c.point_value_inr ?? '',
+    cash_value_inr: c.cash_value_inr ?? '',
+    best_redemption: c.best_redemption || '',
     base_rate: c.base_rate_per_100 ?? '',
     category_rates: ratesToText(c.reward_rates),
   }
@@ -56,6 +60,9 @@ function payloadFromForm(form) {
     fee_waiver_period_months: Number(form.fee_waiver_period_months) || 12,
     points_balance: num(form.points_balance),
     points_expiry: form.points_expiry || null,
+    point_value_inr: num(form.point_value_inr),
+    cash_value_inr: num(form.cash_value_inr),
+    best_redemption: form.best_redemption || null,
     reward_rates: rates,
   }
 }
@@ -91,6 +98,9 @@ function CardForm({ initial, submitLabel, onSubmit, onCancel }) {
     ['points_balance', 'Points balance (blank = from statements)', 'number', 'Optional'],
     ['points_expiry', 'Points expiry date', 'date', ''],
     ['base_rate', 'Base reward rate (pts per ₹100)', 'number', 'Optional'],
+    ['point_value_inr', 'Point value at best redemption (₹/pt)', 'number', 'e.g. 1 or 0.25'],
+    ['cash_value_inr', 'Point value as cash/statement credit (₹/pt)', 'number', 'Optional'],
+    ['best_redemption', 'Best redemption route', 'text', 'Optional'],
   ]
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -373,6 +383,28 @@ export default function Cards() {
                 <dd className={`text-right font-medium ${c.points_expiry_warning ? 'text-red' : 'text-text'}`}>
                   {formatDate(c.points_expiry)}
                 </dd></>
+              )}
+              {c.point_value_inr != null && (
+                <><dt className="text-faint">Point value</dt>
+                <dd className="font-data text-right font-medium text-text">
+                  ₹{c.point_value_inr}/pt{c.cash_value_inr != null ? ` (cash ₹${c.cash_value_inr})` : ''}
+                </dd></>
+              )}
+              {c.points_value_inr != null && (
+                <><dt className="text-faint">Points worth</dt>
+                <dd className="font-data text-right font-medium text-text">
+                  {formatRupee(c.points_value_inr)}
+                  {c.points_cash_value_inr != null && c.points_cash_value_inr !== c.points_value_inr
+                    ? ` (cash ${formatRupee(c.points_cash_value_inr)})` : ''}
+                </dd></>
+              )}
+              {c.base_return_pct != null && (
+                <><dt className="text-faint">Base return</dt>
+                <dd className="font-data text-right font-medium text-text">{c.base_return_pct}%</dd></>
+              )}
+              {c.best_redemption && (
+                <><dt className="text-faint">Best redemption</dt>
+                <dd className="text-right font-medium text-text">{c.best_redemption}</dd></>
               )}
               {c.base_rate_per_100 != null && (
                 <><dt className="text-faint">Base rate</dt>

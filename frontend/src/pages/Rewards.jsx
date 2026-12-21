@@ -24,17 +24,28 @@ export default function Rewards() {
   const [summary, setSummary] = useState([])
   const [rates, setRates] = useState([])
   const [optimize, setOptimize] = useState([])
+  const [matrix, setMatrix] = useState([])
+  const [missed, setMissed] = useState(null)
+  const [playbook, setPlaybook] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const load = useCallback(() => {
     setLoading(true)
     setError('')
-    Promise.all([api.rewards.summary(), api.rewards.rates(), api.rewards.optimize()])
-      .then(([s, r, o]) => {
+    Promise.all([
+      api.rewards.summary(), api.rewards.rates(), api.rewards.optimize(),
+      api.rewards.matrix().catch(() => []),
+      api.rewards.missed().catch(() => null),
+      api.rewards.playbook().catch(() => null),
+    ])
+      .then(([s, r, o, m, missedData, pb]) => {
         setSummary(s)
         setRates(r)
         setOptimize(o)
+        setMatrix(m)
+        setMissed(missedData)
+        setPlaybook(pb)
       })
       .catch(() => setError('Rewards data could not be fetched. Check that the backend is running, then try again.'))
       .finally(() => setLoading(false))
@@ -102,7 +113,14 @@ export default function Rewards() {
             <div className="mt-2 font-data text-[32px] font-medium leading-tight tracking-tight text-accent">
               {formatINR(r.latest_balance)}
             </div>
-            <div className="font-data text-xs text-faint">points balance</div>
+            <div className="font-data text-xs text-faint">
+              points balance
+              {r.balance_value_inr != null && <> · worth ≈ {formatRupee(r.balance_value_inr)}</>}
+              {r.point_value_inr != null && <> @ ₹{r.point_value_inr}/pt</>}
+            </div>
+            {r.best_redemption && (
+              <div className="mt-1 font-data text-xs text-muted">{r.best_redemption}</div>
+            )}
             <div className="mt-3 flex flex-wrap justify-between gap-2 font-data text-xs">
               <span className="text-muted">
                 +{formatINR(latestEarned[r.card]?.earned || 0)} in{' '}
@@ -210,6 +228,92 @@ export default function Rewards() {
           </table>
         </div>
       </Card>
+
+
+      {/* Best-card matrix by effective return */}
+      {matrix.length > 0 && (
+        <Card title="Where to use which card" subtitle="Effective return % at best-value redemption, per category" className="mt-6">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] border-collapse">
+              <thead>
+                <tr className="border-b border-border">
+                  <th scope="col" className={`${thClass} text-left`}>Category</th>
+                  <th scope="col" className={`${thClass} text-left`}>Use</th>
+                  <th scope="col" className={`${thClass} text-right`}>Return</th>
+                  <th scope="col" className={`${thClass} text-left`}>Top 3</th>
+                </tr>
+              </thead>
+              <tbody>
+                {matrix.filter((m) => m.best_card).map((m) => (
+                  <tr key={m.category} className={rowClass}>
+                    <td className={`${tdClass} font-sora text-text`}>{m.category}</td>
+                    <td className={`${tdClass} font-sora font-medium text-accent`}>{m.best_card}</td>
+                    <td className={`${tdClass} text-right text-text`}>{m.best_return_pct}%</td>
+                    <td className={`${tdClass} font-data text-xs leading-relaxed text-muted`}>
+                      {m.ranked.slice(0, 3).map((c) => `${c.card} (${c.return_pct}%)`).join(' · ')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      {/* Missed earnings estimate */}
+      {missed && missed.totals.transactions > 0 && (
+        <Card title="Rewards left on the table (estimate)" subtitle={`Last ${missed.months} months at current rates`} className="mt-6">
+          <p className="font-data text-sm text-muted">
+            Earned ≈ <strong className="text-text">{formatRupee(missed.totals.earned_inr)}</strong>
+            {' · '}optimal routing ≈ <strong className="text-text">{formatRupee(missed.totals.optimal_inr)}</strong>
+            {' · '}missed ≈ <strong className="text-accent">{formatRupee(missed.totals.missed_inr)}</strong>
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <ul className="font-data text-xs leading-relaxed text-muted">
+              {missed.by_category.slice(0, 6).map((c) => (
+                <li key={c.category}>{c.category}: missed ≈ {formatRupee(c.missed_inr)} on {formatRupee(c.spend)}</li>
+              ))}
+            </ul>
+            <ul className="font-data text-xs leading-relaxed text-muted">
+              {missed.by_month.slice(-6).map((m) => (
+                <li key={m.month}>{formatMonth(m.month)}: missed ≈ {formatRupee(m.missed_inr)}</li>
+              ))}
+            </ul>
+          </div>
+          <p className="mt-3 font-data text-xs text-faint">{missed.assumptions}</p>
+        </Card>
+      )}
+
+      {/* Optimization playbook */}
+      {playbook && playbook.cards.length > 0 && (
+        <Card title="Optimization playbook" subtitle="Redemption strategy, caps, expiry and fee-waiver actions per card" className="mt-6">
+          <ul className="grid grid-cols-1 gap-3">
+            {playbook.cards.map((c) => (
+              <li key={c.card} className="rounded-xl border border-border/70 p-4">
+                <div className="font-sora text-sm font-semibold text-text">
+                  {c.card}
+                  {c.point_value_inr != null && (
+                    <span className="ml-2 font-data text-xs font-normal text-muted">
+                      ₹{c.point_value_inr}/pt · base {c.base_return_pct ?? '—'}%
+                      {c.points_value_inr != null && <> · balance ≈ {formatRupee(c.points_value_inr)}</>}
+                    </span>
+                  )}
+                </div>
+                {c.best_redemption && <p className="mt-1 font-data text-xs text-muted">Redeem: {c.best_redemption}</p>}
+                {(c.caps || c.expiry) && (
+                  <p className="mt-1 font-data text-xs text-faint">
+                    {c.caps}{c.caps && c.expiry ? ' · ' : ''}{c.expiry ? `Expiry: ${c.expiry}` : ''}
+                  </p>
+                )}
+                {c.notes && <p className="mt-1 font-data text-xs text-faint">{c.notes}</p>}
+                {c.actions.map((a) => (
+                  <p key={a} className="mt-1 font-data text-xs text-accent">→ {a}</p>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       {/* Section 4 — Category Optimizer */}
       <Card title="Category Optimizer" subtitle="Which card earns most in each category" className="mt-6">

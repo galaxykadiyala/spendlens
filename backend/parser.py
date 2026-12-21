@@ -102,7 +102,9 @@ DETECTION = {
     "Axis Horizon":      ["AXIS BANK HORIZON", "AXIS HORIZON", "HORIZON CREDIT CARD",
                           "HORIZON CREDIT", "HORIZON CARD", "YOUR HORIZON",
                           "CARD NAME HORIZON", "HORIZON -", "HORIZON –"],
-    "Axis Amex":         ["AXIS BANK AMEX", "AMEX PRIVILEGE", "AMERICAN EXPRESS",
+    # No bare "AMERICAN EXPRESS" marker here: direct Amex statements use it
+    # too, and Axis-issued statements carry Axis markers below.
+    "Axis Amex":         ["AXIS BANK AMEX", "AMEX PRIVILEGE",
                           "PRIVILEGE CREDIT CARD", "AXIS BANK"],
     "Standard Chartered Ultimate": ["STANDARD CHARTERED", "STANCHART",
                                     "ULTIMATE MASTERCARD", "SC.COM/IN"],

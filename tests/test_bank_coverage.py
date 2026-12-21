@@ -44,6 +44,7 @@ FIXTURES = [
         "12 Jan 2026 EXAMPLE CAFE 250.50 D\n"
         "Total Amount Due 1,050.50",
         [("2026-01-10", "EXAMPLE STORE", 1000.0),
+         ("2026-01-11", "EXAMPLE STORE REFUND", 200.0),
          ("2026-01-12", "EXAMPLE CAFE", 250.5)],
     ),
     (
@@ -53,6 +54,7 @@ FIXTURES = [
         "11/01/2026 EXAMPLE STORE REFUND 200.00 Cr\n"
         "12/01/2026 EXAMPLE CAFE 250.50 Dr",
         [("2026-01-10", "EXAMPLE STORE", 1000.0),
+         ("2026-01-11", "EXAMPLE STORE REFUND", 200.0),
          ("2026-01-12", "EXAMPLE CAFE", 250.5)],
     ),
     (
@@ -62,6 +64,7 @@ FIXTURES = [
         "11/01/2026 EXAMPLE STORE REFUND -200.00\n"
         "12/01/2026 EXAMPLE CAFE 250.50",
         [("2026-01-10", "EXAMPLE STORE", 1000.0),
+         ("2026-01-11", "EXAMPLE STORE REFUND", 200.0),
          ("2026-01-12", "EXAMPLE CAFE", 250.5)],
     ),
     (
@@ -71,6 +74,7 @@ FIXTURES = [
         "11-01-2026 EXAMPLE STORE REFUND 200.00 Cr\n"
         "12-01-2026 EXAMPLE CAFE 250.50 Dr",
         [("2026-01-10", "EXAMPLE STORE", 1000.0),
+         ("2026-01-11", "EXAMPLE STORE REFUND", 200.0),
          ("2026-01-12", "EXAMPLE CAFE", 250.5)],
     ),
     (
@@ -80,6 +84,7 @@ FIXTURES = [
         "11 Jan 2026 EXAMPLE STORE REFUND -200.00\n"
         "12 Jan 2026 EXAMPLE CAFE ₹250.50",
         [("2026-01-10", "EXAMPLE STORE", 1000.0),
+         ("2026-01-11", "EXAMPLE STORE REFUND", 200.0),
          ("2026-01-12", "EXAMPLE CAFE", 250.5)],
     ),
 ]
@@ -93,6 +98,8 @@ def test_detection_and_parsing_per_bank():
         got = [(r["date"], r["description"], r["amount"]) for r in rows]
         assert got == expected, card
         assert all(r["card"] == card and r["raw_description"] for r in rows)
+        # Refund rows are kept and flagged as credits so spend can net them.
+        assert [r["is_credit"] for r in rows] == [False, True, False], card
 
 
 def test_detection_does_not_steal_existing_cards():

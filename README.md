@@ -13,10 +13,10 @@ A dark, local dashboard with:
 - **Overview** — **net spend** headline (refunds/cashback netted) with gross/net toggle, breakdown strip, **From–To month range** and a per-month spend breakdown
 - **Categories** — donut + sortable table, with **This Month / Last 3M / 6M / This Year / All** range pills
 - **Monthly** — stacked-area trend by category; click a month to expand its transactions
-- **Cards** — spend comparison and per-card category splits
+- **Cards** — spend comparison, per-card category splits, editable card details (credit limit, annual fee, fee-waiver progress from trailing spend, points balance/expiry with ≤60-day warnings) and configurable reward rates
 - **Merchants** — top merchants by spend
-- **Rewards** — reward-point balances, trend, effective earn-rate per card, category optimizer
-- **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **match refunds**, CSV export
+- **Rewards** — reward-point balances, trend, effective earn-rate per card, category optimizer, and a **“Which card should I use?”** picker that ranks cards for an amount + category by configured rates (observed statement rates fill gaps)
+- **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **auto-match refunds**, CSV export
 - **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review)
 - **Insights** — red/amber/green spending alerts
 
@@ -322,7 +322,10 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | GET | `/api/categories` | Per-category totals, % of total/income, MoM change |
 | GET | `/api/monthly` | `{month, category, total}` rows for the stacked chart |
 | GET | `/api/merchants` | Top merchants (grouped by normalized name) |
-| GET | `/api/cards` | Per-card totals and category splits |
+| GET | `/api/cards` | Card entities (seeded from transaction cards) with totals, category splits, fee-waiver progress, points and reward rates |
+| POST | `/api/cards` | Create a card (restores an archived card of the same name) |
+| GET/PUT/DELETE | `/api/cards/{id}` | Fetch / partially update (rename carries history) / archive a card |
+| GET | `/api/rewards/which-card?amount=&category=` | Rank cards for a purchase by configured, then observed, reward rates |
 | GET | `/api/emi` | Derived EMI plans: schedule, monthly outflow, remaining estimate, double-count flags |
 | GET | `/api/insights` | Red / amber / green spending insights |
 | GET | `/api/rewards/summary` | Reward-point summaries per card/month |

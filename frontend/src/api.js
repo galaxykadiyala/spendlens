@@ -14,6 +14,9 @@ export const api = {
   merchants: () => client.get('/api/merchants').then((r) => r.data),
   cards: () => client.get('/api/cards').then((r) => r.data),
   emi: () => client.get('/api/emi').then((r) => r.data),
+  createCard: (body) => client.post('/api/cards', body).then((r) => r.data),
+  updateCard: (id, body) => client.put(`/api/cards/${id}`, body).then((r) => r.data),
+  deleteCard: (id) => client.delete(`/api/cards/${id}`).then((r) => r.data),
   insights: () => client.get('/api/insights').then((r) => r.data),
   recategorize: (body) => client.post('/api/recategorize', body).then((r) => r.data),
   reviewQueue: () => client.get('/api/review-queue').then((r) => r.data),
@@ -22,6 +25,10 @@ export const api = {
     summary: () => client.get('/api/rewards/summary').then((r) => r.data),
     rates: () => client.get('/api/rewards/rates').then((r) => r.data),
     optimize: () => client.get('/api/rewards/optimize').then((r) => r.data),
+    whichCard: (amount, category) =>
+      client
+        .get('/api/rewards/which-card', { params: { amount, category: category || undefined } })
+        .then((r) => r.data),
   },
   parse: () => client.post('/api/parse').then((r) => r.data),
   exportCsvUrl: () => '/api/export/csv',

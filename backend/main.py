@@ -21,7 +21,7 @@ if sys.version_info < (3, 11):
         f"{sys.version_info.major}.{sys.version_info.minor}). "
         "Create the venv with a newer python3, e.g. `python3.11 -m venv venv`."
     )
-from typing import List
+from typing import List, Optional
 from collections import defaultdict, OrderedDict
 
 try:
@@ -455,48 +455,74 @@ def get_statements(card: str = Query(None)):
 
 @app.get("/api/cards")
 def get_cards():
+    """Card entities enriched with netted spend, waiver progress and points.
+
+    Backward compatible aggregate shape (``card``/``total``/``pct``/
+    ``categories``) with totals net of refunds/cashback/reversals and
+    gross/refund/fee breakdowns; entity fields are additive. Cards are
+    seeded from distinct transaction card names.
+    """
     txns = db.all_transactions()
     totals = aggregate_types(txns)
     total_net = totals["net_spend"]
     category_by_id, _ = _effective_categories(txns)
     grouped = _group_totals(txns, lambda t: t.get("card") or "Unknown")
-
     result = []
-    for card, card_totals in sorted(
-            grouped.items(), key=lambda kv: kv[1]["net_spend"], reverse=True):
-        card_txns = [t for t in txns if (t.get("card") or "Unknown") == card]
-        cat_grouped = _group_totals(
-            card_txns,
-            lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
-        categories = [
-            {
-                "category": c,
-                "total": _round(v["net_spend"]),
-                "net_spend": _round(v["net_spend"]),
-                "gross_spend": _round(v["gross_spend"]),
-                "refunds": _round(v["refunds"]),
-                "net_cost": _round(v["net_cost"]),
-            }
-            for c, v in sorted(cat_grouped.items(),
-                               key=lambda kv: kv[1]["net_spend"], reverse=True)
-        ]
-        result.append({
-            "card": card,
-            "total": _round(card_totals["net_spend"]),
-            "net_spend": _round(card_totals["net_spend"]),
-            "gross_spend": _round(card_totals["gross_spend"]),
-            "refunds": _round(card_totals["refunds"]),
-            "cashback": _round(card_totals["cashback"]),
-            "reversals": _round(card_totals["reversals"]),
-            "credits": _round(card_totals["credits"]),
-            "fees": _round(card_totals["fees"]),
-            "interest": _round(card_totals["interest"]),
-            "payments": _round(card_totals["payments"]),
-            "net_cost": _round(card_totals["net_cost"]),
-            "count": card_totals["count"],
-            "pct": _round(card_totals["net_spend"] / total_net * 100, 1) if total_net > 0 else 0,
-            "categories": categories,
-        })
+    seen = set()
+    for c in db.list_cards():
+        name = c["name"]
+        seen.add(name)
+        entry = dict(c)
+        entry["card"] = name
+        ct = grouped.get(name)
+        if ct is not None:
+            card_txns = [t for t in txns if (t.get("card") or "Unknown") == name]
+            cat_grouped = _group_totals(
+                card_txns,
+                lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
+            entry["categories"] = [
+                {"category": cat, "total": _round(v["net_spend"]),
+                 "net_spend": _round(v["net_spend"]),
+                 "gross_spend": _round(v["gross_spend"]),
+                 "refunds": _round(v["refunds"]),
+                 "net_cost": _round(v["net_cost"])}
+                for cat, v in sorted(cat_grouped.items(),
+                                     key=lambda kv: kv[1]["net_spend"],
+                                     reverse=True)
+            ]
+            for field in ("net_spend", "gross_spend", "refunds", "cashback",
+                          "reversals", "credits", "fees", "interest",
+                          "payments", "net_cost"):
+                entry[field] = _round(ct[field])
+            entry["total"] = entry["net_spend"]
+            entry["total_spend"] = entry["net_spend"]
+            entry["count"] = ct["count"]
+            entry["pct"] = (_round(ct["net_spend"] / total_net * 100, 1)
+                            if total_net > 0 else 0)
+        else:
+            entry["total"] = _round(c["total_spend"])
+            entry["pct"] = 0
+        result.append(entry)
+    # Transaction cards with no entity row (should be seeded, but be safe).
+    for card, ct in grouped.items():
+        if card not in seen:
+            result.append({
+                "card": card, "name": card,
+                "total": _round(ct["net_spend"]),
+                "net_spend": _round(ct["net_spend"]),
+                "gross_spend": _round(ct["gross_spend"]),
+                "refunds": _round(ct["refunds"]),
+                "cashback": _round(ct["cashback"]),
+                "fees": _round(ct["fees"]),
+                "interest": _round(ct["interest"]),
+                "net_cost": _round(ct["net_cost"]),
+                "count": ct["count"],
+                "pct": (_round(ct["net_spend"] / total_net * 100, 1)
+                        if total_net > 0 else 0),
+                "categories": [],
+            })
+    result.sort(key=lambda e: e.get("net_spend", e.get("total", 0)),
+                reverse=True)
     return result
 
 
@@ -509,6 +535,99 @@ def get_emi():
     double counts are flagged per plan, never silently excluded.
     """
     return emi.build_emi_plans(db.all_transactions())
+
+
+class RewardRateBody(BaseModel):
+    category: str = ""
+    rate_per_100: float
+
+
+class CardBody(BaseModel):
+    name: Optional[str] = None
+    credit_limit: Optional[float] = None
+    annual_fee: Optional[float] = None
+    fee_waiver_threshold: Optional[float] = None
+    fee_waiver_period_months: Optional[int] = None
+    points_balance: Optional[int] = None
+    points_expiry: Optional[str] = None
+    reward_rates: Optional[List[RewardRateBody]] = None
+
+
+def _card_payload(body):
+    """Validate a CardBody and return a plain dict of the fields actually set
+    (explicit nulls clear a value; omitted fields are left alone)."""
+    try:
+        data = body.model_dump(exclude_unset=True)
+    except AttributeError:  # pydantic v1
+        data = body.dict(exclude_unset=True)
+    if "name" in data and not str(data["name"] or "").strip():
+        raise HTTPException(status_code=400, detail="name must not be empty")
+    for field in ("credit_limit", "annual_fee", "fee_waiver_threshold",
+                  "points_balance"):
+        value = data.get(field)
+        if value is not None and value < 0:
+            raise HTTPException(status_code=400,
+                                detail=f"{field} must be >= 0")
+    period = data.get("fee_waiver_period_months")
+    if period is not None and not (1 <= period <= 36):
+        raise HTTPException(status_code=400,
+                            detail="fee_waiver_period_months must be 1-36")
+    expiry = data.get("points_expiry")
+    if expiry:
+        from datetime import date as _date
+        try:
+            _date.fromisoformat(str(expiry)[:10])
+        except ValueError:
+            raise HTTPException(status_code=400,
+                                detail="points_expiry must be YYYY-MM-DD")
+        data["points_expiry"] = str(expiry)[:10]
+    for rate in data.get("reward_rates") or []:
+        if rate.get("rate_per_100") is None or rate["rate_per_100"] < 0:
+            raise HTTPException(status_code=400,
+                                detail="rate_per_100 must be >= 0")
+    return data
+
+
+@app.post("/api/cards", status_code=201)
+def post_card(body: CardBody):
+    """Create a card entity (restores an archived card of the same name)."""
+    data = _card_payload(body)
+    if not data.get("name"):
+        raise HTTPException(status_code=400, detail="name is required")
+    try:
+        return db.create_card(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/cards/{card_id}")
+def get_card(card_id: int):
+    card = db.get_card(card_id)
+    if card is None or card.get("archived"):
+        raise HTTPException(status_code=404, detail="card not found")
+    return card
+
+
+@app.put("/api/cards/{card_id}")
+def put_card(card_id: int, body: CardBody):
+    """Partial update; renaming carries transaction/reward history along."""
+    data = _card_payload(body)
+    try:
+        card = db.update_card(card_id, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if card is None:
+        raise HTTPException(status_code=404, detail="card not found")
+    return card
+
+
+@app.delete("/api/cards/{card_id}")
+def delete_card(card_id: int):
+    """Archive the card entity. Transactions and rewards are untouched, and
+    re-creating a card with the same name restores its configuration."""
+    if not db.delete_card(card_id):
+        raise HTTPException(status_code=404, detail="card not found")
+    return {"ok": True, "id": card_id, "archived": True}
 
 
 @app.get("/api/insights")
@@ -735,6 +854,7 @@ def get_rewards_rates():
     """Effective reward rate per card: total_points / net spend * 100."""
     summaries = db.get_points_by_card()
     txn_data = db.all_transactions()
+    configured = {c["name"]: c["reward_rates"] for c in db.list_cards()}
 
     spend_by_card = {
         card: v["net_spend"]
@@ -752,6 +872,10 @@ def get_rewards_rates():
             "total_points": s["total_earned"],
             "latest_balance": s["latest_balance"],
             "rate_per_100": _round(rate, 1),
+            "configured_rates": configured.get(card, []),
+            "configured_base_rate_per_100": next(
+                (r["rate_per_100"] for r in configured.get(card, [])
+                 if not r["category"]), None),
         })
     return sorted(rates, key=lambda x: -x["rate_per_100"])
 
@@ -801,7 +925,35 @@ def get_rewards_optimize():
                 "rate_per_100": best["rate"],
                 "all_cards": card_rates,
             })
+    # Configured category rates (Cards page) count too, even when no
+    # statement breakdown exists for that category yet.
+    seen = {r["category"] for r in recommendations}
+    configured_by_cat = defaultdict(list)
+    for card in db.list_cards():
+        for rate in card["reward_rates"]:
+            if rate["category"]:
+                configured_by_cat[rate["category"]].append(
+                    {"card": card["name"], "rate": _round(rate["rate_per_100"], 3)})
+    for cat, card_rates in sorted(configured_by_cat.items()):
+        if cat in seen:
+            continue
+        card_rates.sort(key=lambda x: -x["rate"])
+        recommendations.append({
+            "category": cat,
+            "best_card": card_rates[0]["card"],
+            "rate_per_100": card_rates[0]["rate"],
+            "all_cards": card_rates,
+            "source": "configured",
+        })
     return recommendations
+
+
+@app.get("/api/rewards/which-card")
+def get_which_card(amount: float = Query(..., gt=0),
+                   category: str = Query(None)):
+    """Rank cards for a purchase of `amount` (optionally in `category`) by
+    configured reward rates, falling back to observed historical rates."""
+    return db.recommend_card(amount, category=category)
 
 
 @app.post("/api/parse")

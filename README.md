@@ -156,8 +156,8 @@ one command. Passwords never leave your machine and are never committed
 2. In `.env` (copy from `.env.example` if needed), set:
    - `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD`
    - `STATEMENT_NAME` (name as on card) and `STATEMENT_DOB` (YYYY-MM-DD),
-     plus per-card `CARD_LAST6_<CARD>` (e.g. `CARD_LAST6_IDFC_POWER_PLUS`
-     and `CARD_LAST6_IDFC_SELECT` are separate cards) where a bank uses
+     plus per-card `CARD_LAST8_<CARD>` (last 6/4 also accepted; e.g. `CARD_LAST8_IDFC_POWER_PLUS`
+     and `CARD_LAST8_IDFC_SELECT` are separate cards) where a bank uses
      card digits (e.g. HSBC). The card is detected from the statement
      email subject/filename; if it can't be, every card of that bank is
      tried. Most banks form the statement password from name + date of

@@ -71,6 +71,12 @@ python parse.py --folder ./data/statements
 
 This reads every PDF, detects the bank, extracts debits (credits/payments are skipped), categorizes them, and writes to a local SQLite DB at `data/spendlens.db`. Re-running is **idempotent** — already-parsed files are skipped unless you pass `--clear`.
 
+### Trust checks: dedupe + reconciliation
+
+- **Duplicate protection** — every transaction gets a fingerprint (hash of date, amount, normalized merchant, and card, plus an occurrence index for identical purchases listed twice in one statement). Re-importing a file, or importing overlapping statements, skips duplicates instead of double-counting; the parse summary reports how many were skipped. Known limitation: a genuinely new purchase identical in date, amount, merchant, and card to one already stored, arriving in a different file without its twin, is treated as a duplicate — that combination across overlapping statements is far more often the same purchase.
+- **Statement reconciliation** — for each file, the statement header (total due, minimum due, due date, period) is extracted where possible and stored alongside the parsed total. The parse summary reports `ok` (parsed spend within ₹100 / 2% of total due), `warn` (larger gap — worth checking for missed pages, though a previous balance or payments also cause gaps), and `unknown` (no total due found). Records are available at `GET /api/statements`, and `/api/summary` includes `due_soon` (latest statement per card, soonest due date first).
+- **Merchant normalization** — gateway prefixes (`RSP*`, `PAYU*`, `RAZORPAY*`, …), city suffixes, and reference numbers are stripped for categorization and merchant grouping, so `RSP*SWIGGY BENGALURU IN` and `SWIGGY` count as one merchant. Stored descriptions are unchanged.
+
 ## Run (two terminals)
 
 **Terminal 1 — backend API** (from the repo root, venv active):
@@ -229,7 +235,7 @@ done
 ```bash
 python parse.py --folder ./data/statements              # parse new files (idempotent)
 python parse.py --folder ./data/statements --income 100000   # set monthly income
-python parse.py --folder ./data/statements --clear      # wipe DB and re-parse everything
+python parse.py --folder ./data/statements --clear      # wipe transactions + statement records, re-parse everything
 python parse.py --folder ./data/statements --verbose    # DEBUG logging (which strategy won)
 python parse.py --folder ./data/statements --workers 8  # parallel parsing workers
 
@@ -243,11 +249,12 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/summary` | Totals, savings rate, card count, date range |
+| GET | `/api/summary` | Totals, savings rate, card count, date range, `due_soon` payments |
+| GET | `/api/statements` | Statement records with reconciliation status (optional `card` filter) |
 | GET | `/api/transactions` | Filter by `card`, `category`, `month`, `q`, amount, `excluded`; paginated |
 | GET | `/api/categories` | Per-category totals, % of total/income, MoM change |
 | GET | `/api/monthly` | `{month, category, total}` rows for the stacked chart |
-| GET | `/api/merchants` | Top merchants |
+| GET | `/api/merchants` | Top merchants (grouped by normalized name) |
 | GET | `/api/cards` | Per-card totals and category splits |
 | GET | `/api/insights` | Red / amber / green spending insights |
 | GET | `/api/rewards/summary` | Reward-point summaries per card/month |

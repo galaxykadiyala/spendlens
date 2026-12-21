@@ -8,6 +8,14 @@ server at http://localhost:5173.
 import os
 import io
 import csv
+import sys
+
+if sys.version_info < (3, 11):
+    raise RuntimeError(
+        f"SpendLens needs Python 3.11 or newer (you have "
+        f"{sys.version_info.major}.{sys.version_info.minor}). "
+        "Create the venv with a newer python3, e.g. `python3.11 -m venv venv`."
+    )
 from typing import List
 from collections import defaultdict, OrderedDict
 
@@ -107,6 +115,7 @@ def get_summary():
             "end": dates[-1] if dates else None,
         },
         "months": months,
+        "due_soon": db.get_due_soon(),
     }
 
 
@@ -211,14 +220,17 @@ def get_monthly():
 
 @app.get("/api/merchants")
 def get_merchants():
+    """Top merchants grouped by normalized name, so gateway/city variants
+    ("RSP*SWIGGY BENGALURU IN", "SWIGGY") count as one merchant."""
     txns = db.all_transactions()
-    agg = defaultdict(lambda: {"total": 0.0, "count": 0, "category": None, "last_seen": None})
+    agg = defaultdict(lambda: {"total": 0.0, "count": 0, "categories": defaultdict(int),
+                               "last_seen": None})
     for t in txns:
-        name = (t.get("description") or "").strip() or "Unknown"
+        name = categorizer.normalize_merchant(t.get("description") or "") or "Unknown"
         a = agg[name]
         a["total"] += t.get("amount") or 0
         a["count"] += 1
-        a["category"] = a["category"] or t.get("category")
+        a["categories"][t.get("category") or "Miscellaneous"] += 1
         d = t.get("date")
         if d and (a["last_seen"] is None or d > a["last_seen"]):
             a["last_seen"] = d
@@ -226,13 +238,19 @@ def get_merchants():
     return [
         {
             "merchant": name,
-            "category": a["category"] or "Miscellaneous",
+            "category": max(a["categories"].items(), key=lambda kv: kv[1])[0],
             "total": _round(a["total"]),
             "count": a["count"],
             "last_seen": a["last_seen"],
         }
         for name, a in ranked
     ]
+
+
+@app.get("/api/statements")
+def get_statements(card: str = Query(None)):
+    """Statement records with reconciliation status, newest due date first."""
+    return db.get_statements(card=card)
 
 
 @app.get("/api/cards")
@@ -550,7 +568,12 @@ def get_rewards_optimize():
 
 @app.post("/api/parse")
 def post_parse():
-    """Re-parse every PDF in STATEMENTS_FOLDER and insert new transactions."""
+    """Re-parse every PDF in STATEMENTS_FOLDER and insert new transactions.
+
+    Also stores each statement's header summary/reconciliation record and
+    reward summary (even when a statement yields 0 transactions), and
+    reports fingerprint duplicates skipped per file.
+    """
     folder = os.environ.get("STATEMENTS_FOLDER", "./data/statements")
     if not os.path.isdir(folder):
         raise HTTPException(status_code=400, detail=f"folder not found: {folder}")
@@ -558,6 +581,7 @@ def post_parse():
     db.init_db()
     results = []
     total_new = 0
+    total_duplicates = 0
     for fname in sorted(os.listdir(folder)):
         if not fname.lower().endswith(".pdf"):
             continue
@@ -566,12 +590,27 @@ def post_parse():
             continue
         res = parser.parse_file(os.path.join(folder, fname))
         if res["ok"]:
-            n = db.insert_transactions(res["transactions"])
-            total_new += n
-            results.append({"file": fname, "status": "parsed", "card": res["card"], "transactions": n})
+            inserted, duplicates = db.insert_transactions_detailed(res["transactions"])
+            total_new += inserted
+            total_duplicates += duplicates
+            statement = res.get("statement")
+            if statement and res.get("card"):
+                db.upsert_statement(statement)
+            rewards = res.get("rewards")
+            if rewards and rewards.get("statement_month") and res.get("card"):
+                db.insert_reward_summary(res["card"], rewards["statement_month"],
+                                         rewards, fname)
+            results.append({
+                "file": fname, "status": "parsed", "card": res["card"],
+                "transactions": inserted, "duplicates_skipped": duplicates,
+                "statement_status": statement.get("status") if statement else None,
+                "total_due": statement.get("total_due") if statement else None,
+                "due_date": statement.get("due_date") if statement else None,
+            })
         else:
             results.append({"file": fname, "status": "failed", "error": res["error"]})
-    return {"ok": True, "total_new": total_new, "files": results}
+    return {"ok": True, "total_new": total_new,
+            "duplicates_skipped": total_duplicates, "files": results}
 
 
 @app.get("/api/export/csv")

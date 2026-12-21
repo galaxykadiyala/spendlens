@@ -4,9 +4,11 @@ Single source of truth for the schema, connection handling, inserts, queries and
 settings. Everything else in the backend talks to the database through this module.
 """
 
+import hashlib
 import os
 import sqlite3
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime, timedelta
 
 # Resolve DB path from env, defaulting to ./data/spendlens.db relative to repo root.
 _DEFAULT_DB = os.path.join(
@@ -31,7 +33,25 @@ CREATE TABLE IF NOT EXISTS transactions (
     suggested_category TEXT DEFAULT "",
     card_number TEXT DEFAULT "",
     is_credit INTEGER DEFAULT 0,
-    excluded INTEGER DEFAULT 0
+    excluded INTEGER DEFAULT 0,
+    fingerprint TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS statements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    card TEXT,
+    source_file TEXT UNIQUE,
+    statement_month TEXT,
+    period_start TEXT,
+    period_end TEXT,
+    total_due REAL,
+    minimum_due REAL,
+    due_date TEXT,
+    parsed_total REAL,
+    txn_count INTEGER DEFAULT 0,
+    difference REAL,
+    coverage_pct REAL,
+    status TEXT DEFAULT 'unknown',
+    parsed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS category_overrides (pattern TEXT PRIMARY KEY, category TEXT);
@@ -88,6 +108,13 @@ _MIGRATIONS = [
     ("card_number", 'card_number TEXT DEFAULT ""'),
     ("is_credit", "is_credit INTEGER DEFAULT 0"),
     ("excluded", "excluded INTEGER DEFAULT 0"),
+    ("fingerprint", "fingerprint TEXT DEFAULT ''"),
+]
+
+# Columns added to `statements` after its introduction (same safe pattern).
+_STATEMENT_MIGRATIONS = [
+    ("difference", "difference REAL"),
+    ("coverage_pct", "coverage_pct REAL"),
 ]
 
 
@@ -106,14 +133,146 @@ def _migrate(conn):
     for name, ddl in _MIGRATIONS:
         if name not in cols:
             conn.execute(f"ALTER TABLE transactions ADD COLUMN {ddl}")
+    stmt_cols = _existing_columns(conn, "statements")
+    for name, ddl in _STATEMENT_MIGRATIONS:
+        if stmt_cols and name not in stmt_cols:
+            conn.execute(f"ALTER TABLE statements ADD COLUMN {ddl}")
+
+
+def _table_exists(conn, table):
+    cur = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    )
+    return cur.fetchone() is not None
+
+
+# --------------------------------------------------------------------------- #
+# Transaction fingerprints (dedupe)
+# --------------------------------------------------------------------------- #
+def _normalize_merchant(description):
+    """Lazy import to avoid a db <-> categorizer import cycle."""
+    try:
+        from backend.categorizer import normalize_merchant
+    except ImportError:  # running from inside backend/
+        from categorizer import normalize_merchant
+    return normalize_merchant(description)
+
+
+def fingerprint_base(row):
+    """Hash of the identity fields: date | amount (2dp) | normalized
+    description | card. Two rows with the same base are the same purchase
+    as far as a statement can tell."""
+    amount = float(row.get("amount", 0) or 0)
+    identity = "|".join([
+        str(row.get("date") or ""),
+        f"{amount:.2f}",
+        _normalize_merchant(row.get("description") or "").lower(),
+        str(row.get("card") or "").strip().lower(),
+    ])
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def transaction_fingerprint(row, occurrence=0):
+    """Stored fingerprint: sha256(base | occurrence).
+
+    The occurrence index is the row's position among identical rows in the
+    same insert batch (i.e. the same statement file). That preserves
+    legitimate identical same-day purchases listed twice in one statement
+    (occurrence 0 and 1) while still deduping overlapping statements,
+    where the same purchase appears once per file (occurrence 0 in both).
+
+    Known limitation: a genuinely new purchase that is identical in date,
+    amount, merchant and card to one already stored, but arrives in a
+    *different* batch without its twin, will be treated as a duplicate.
+    Same date + amount + merchant + card across overlapping statements is
+    far more often the same purchase than a second one, so dedupe wins.
+    """
+    base = fingerprint_base(row)
+    return hashlib.sha256(f"{base}|{int(occurrence)}".encode("utf-8")).hexdigest()
+
+
+def _backfill_fingerprints(conn):
+    """Fill missing fingerprints on existing rows (occurrence 0).
+
+    Rows already in the DB predate occurrence tracking; the parser has
+    always collapsed exact duplicates within a file, so identical stored
+    rows are double-imports, not legitimate twins. Assigning occurrence 0
+    to all of them lets _dedupe_existing remove the extra copies. A later
+    statement containing two legitimate twins still lands correctly:
+    occurrence 0 collides with the stored row, occurrence 1 inserts.
+    Returns the number of rows backfilled.
+    """
+    rows = conn.execute(
+        "SELECT id, date, description, amount, card FROM transactions "
+        "WHERE fingerprint IS NULL OR fingerprint = '' ORDER BY id"
+    ).fetchall()
+    for r in rows:
+        conn.execute(
+            "UPDATE transactions SET fingerprint = ? WHERE id = ?",
+            (transaction_fingerprint(dict(r), 0), r["id"]),
+        )
+    return len(rows)
+
+
+def _dedupe_existing(conn):
+    """Delete exact-fingerprint duplicate rows, keeping the lowest id.
+
+    Only rows sharing a non-empty fingerprint are touched. Returns the
+    number of rows removed.
+    """
+    dupes = conn.execute(
+        "SELECT fingerprint, MIN(id) AS keep_id, COUNT(*) AS c "
+        "FROM transactions WHERE fingerprint IS NOT NULL AND fingerprint != '' "
+        "GROUP BY fingerprint HAVING c > 1"
+    ).fetchall()
+    removed = 0
+    for d in dupes:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM transactions WHERE fingerprint = ? AND id != ?",
+            (d["fingerprint"], d["keep_id"]),
+        ).fetchall()]
+        if not ids:
+            continue
+        marks = ",".join("?" * len(ids))
+        if _table_exists(conn, "transaction_points"):
+            conn.execute(
+                f"DELETE FROM transaction_points WHERE transaction_id IN ({marks})", ids
+            )
+        cur = conn.execute(f"DELETE FROM transactions WHERE id IN ({marks})", ids)
+        removed += cur.rowcount
+    return removed
+
+
+def dedupe_existing():
+    """Public wrapper: remove exact-fingerprint duplicates. Returns count."""
+    conn = connect()
+    try:
+        removed = _dedupe_existing(conn)
+        conn.commit()
+        return removed
+    finally:
+        conn.close()
 
 
 def init_db():
-    """Create tables/indexes if missing, migrate older DBs, seed default settings."""
+    """Create tables/indexes if missing, migrate older DBs, seed default settings.
+
+    Also backfills transaction fingerprints and removes exact-fingerprint
+    duplicates left by double imports before the unique index is (re)built.
+    The index is dropped first so backfilling duplicate rows cannot violate
+    it mid-migration; it is recreated once the data is clean.
+    """
     conn = connect()
     try:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        conn.execute("DROP INDEX IF EXISTS idx_txn_fingerprint")
+        _backfill_fingerprints(conn)
+        _dedupe_existing(conn)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_fingerprint "
+            "ON transactions(fingerprint) WHERE fingerprint != ''"
+        )
         # Seed default monthly income only if not already set.
         cur = conn.execute("SELECT value FROM settings WHERE key = 'monthly_income'")
         if cur.fetchone() is None:
@@ -210,13 +369,77 @@ def apply_override_retroactively(pattern, category):
 # Transactions
 # --------------------------------------------------------------------------- #
 def source_already_parsed(source_file):
-    """True if any rows already exist for this source file."""
+    """True if this source file was already parsed.
+
+    Checks transactions and the statements table, so a statement that
+    yielded 0 transactions (but was recorded) is not re-parsed every run.
+    """
     conn = connect()
     try:
         cur = conn.execute(
             "SELECT 1 FROM transactions WHERE source_file = ? LIMIT 1", (source_file,)
         )
-        return cur.fetchone() is not None
+        if cur.fetchone() is not None:
+            return True
+        if _table_exists(conn, "statements"):
+            cur = conn.execute(
+                "SELECT 1 FROM statements WHERE source_file = ? LIMIT 1",
+                (source_file,),
+            )
+            return cur.fetchone() is not None
+        return False
+    finally:
+        conn.close()
+
+
+def insert_transactions_detailed(rows):
+    """Bulk-insert transaction dicts, skipping fingerprint duplicates.
+
+    Returns ``(inserted, duplicates_skipped)``. Each row dict needs: date,
+    description, raw_description, amount, card, category, source_file.
+    Identical rows within the batch get increasing occurrence indexes (see
+    transaction_fingerprint), so legitimate twins in one statement are
+    kept while re-imports / overlapping statements dedupe.
+    """
+    if not rows:
+        return 0, 0
+    conn = connect()
+    try:
+        parsed_at = datetime.now().isoformat(timespec="seconds")
+        occurrences = Counter()
+        inserted = 0
+        for r in rows:
+            base = fingerprint_base(r)
+            occurrence = occurrences[base]
+            occurrences[base] += 1
+            fingerprint = hashlib.sha256(
+                f"{base}|{occurrence}".encode("utf-8")
+            ).hexdigest()
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO transactions "
+                "(date, description, raw_description, amount, card, category, "
+                " source_file, parsed_at, confidence, suggested_category, "
+                " card_number, is_credit, fingerprint) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    r.get("date"),
+                    r.get("description"),
+                    r.get("raw_description", r.get("description")),
+                    float(r.get("amount", 0) or 0),
+                    r.get("card"),
+                    r.get("category", "Miscellaneous"),
+                    r.get("source_file"),
+                    parsed_at,
+                    float(r.get("confidence", 0.0) or 0.0),
+                    r.get("suggested_category", "") or "",
+                    r.get("card_number", "") or "",
+                    1 if r.get("is_credit") else 0,
+                    fingerprint,
+                ),
+            )
+            inserted += cur.rowcount
+        conn.commit()
+        return inserted, len(rows) - inserted
     finally:
         conn.close()
 
@@ -224,46 +447,25 @@ def source_already_parsed(source_file):
 def insert_transactions(rows):
     """Bulk-insert transaction dicts. Returns the number inserted.
 
-    Each row dict needs: date, description, raw_description, amount, card,
-    category, source_file.
+    Duplicates (same fingerprint) are skipped silently; use
+    insert_transactions_detailed to also get the duplicate count.
     """
-    if not rows:
-        return 0
-    conn = connect()
-    try:
-        parsed_at = datetime.now().isoformat(timespec="seconds")
-        conn.executemany(
-            "INSERT INTO transactions "
-            "(date, description, raw_description, amount, card, category, source_file, parsed_at, confidence, suggested_category, card_number) "
-            "VALUES (:date, :description, :raw_description, :amount, :card, :category, :source_file, :parsed_at, :confidence, :suggested_category, :card_number)",
-            [
-                {
-                    "date": r.get("date"),
-                    "description": r.get("description"),
-                    "raw_description": r.get("raw_description", r.get("description")),
-                    "amount": float(r.get("amount", 0) or 0),
-                    "card": r.get("card"),
-                    "category": r.get("category", "Miscellaneous"),
-                    "source_file": r.get("source_file"),
-                    "parsed_at": parsed_at,
-                    "confidence": float(r.get("confidence", 0.0) or 0.0),
-                    "suggested_category": r.get("suggested_category", "") or "",
-                    "card_number": r.get("card_number", "") or "",
-                }
-                for r in rows
-            ],
-        )
-        conn.commit()
-        return len(rows)
-    finally:
-        conn.close()
+    inserted, _ = insert_transactions_detailed(rows)
+    return inserted
 
 
 def clear_all():
-    """Wipe all transactions (used by --clear). Keeps settings/overrides."""
+    """Wipe transactions and statement records (used by --clear).
+
+    Keeps settings, category overrides and reward summaries.
+    """
     conn = connect()
     try:
         conn.execute("DELETE FROM transactions")
+        if _table_exists(conn, "statements"):
+            conn.execute("DELETE FROM statements")
+        if _table_exists(conn, "transaction_points"):
+            conn.execute("DELETE FROM transaction_points")
         conn.commit()
     finally:
         conn.close()
@@ -613,3 +815,109 @@ def get_points_by_card():
         return out
     finally:
         conn.close()
+
+
+# --------------------------------------------------------------------------- #
+# Statements (header summary + reconciliation, one row per source file)
+# --------------------------------------------------------------------------- #
+def upsert_statement(statement):
+    """Insert/update one statement record keyed by source_file.
+
+    Accepts the dict from parser.build_statement_record. Returns 1 when
+    stored, 0 when there is no source_file to key on.
+    """
+    if not statement or not statement.get("source_file"):
+        return 0
+    conn = connect()
+    try:
+        conn.executescript(SCHEMA)  # ensure statements exists on older DBs
+        _migrate(conn)
+        conn.execute(
+            "INSERT INTO statements "
+            "(card, source_file, statement_month, period_start, period_end, "
+            " total_due, minimum_due, due_date, parsed_total, txn_count, "
+            " difference, coverage_pct, status, parsed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(source_file) DO UPDATE SET "
+            " card = excluded.card, statement_month = excluded.statement_month, "
+            " period_start = excluded.period_start, "
+            " period_end = excluded.period_end, total_due = excluded.total_due, "
+            " minimum_due = excluded.minimum_due, due_date = excluded.due_date, "
+            " parsed_total = excluded.parsed_total, "
+            " txn_count = excluded.txn_count, difference = excluded.difference, "
+            " coverage_pct = excluded.coverage_pct, status = excluded.status, "
+            " parsed_at = excluded.parsed_at",
+            (
+                statement.get("card"),
+                statement.get("source_file"),
+                statement.get("statement_month") or statement.get("month"),
+                statement.get("period_start"),
+                statement.get("period_end"),
+                statement.get("total_due"),
+                statement.get("minimum_due"),
+                statement.get("due_date"),
+                statement.get("parsed_total"),
+                int(statement.get("txn_count", 0) or 0),
+                statement.get("difference"),
+                statement.get("coverage_pct"),
+                statement.get("status") or "unknown",
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+        conn.commit()
+        return 1
+    finally:
+        conn.close()
+
+
+def get_statements(card=None, limit=None):
+    """All statement records, most recent due date first (undated last)."""
+    conn = connect()
+    try:
+        if not _table_exists(conn, "statements"):
+            return []
+        sql = "SELECT * FROM statements"
+        params = []
+        if card:
+            sql += " WHERE card = ?"
+            params.append(card)
+        sql += (" ORDER BY (due_date IS NULL), due_date DESC, "
+                "statement_month DESC, id DESC")
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def get_due_soon(limit=5, today=None, overdue_days=30):
+    """Next payments due: latest statement per card, soonest due date first.
+
+    Includes statements due up to ``overdue_days`` ago (recently overdue is
+    still actionable; older ones are assumed settled/superseded). Each row
+    gains ``days_until`` (negative when overdue).
+    """
+    today = today or date.today()
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
+    cutoff = (today - timedelta(days=overdue_days)).isoformat()
+    latest = {}
+    for stmt in get_statements():
+        card = stmt.get("card")
+        if not card or not stmt.get("due_date"):
+            continue
+        current = latest.get(card)
+        if current is None or stmt["due_date"] > current["due_date"]:
+            latest[card] = stmt
+    due = [s for s in latest.values() if s["due_date"] >= cutoff]
+    due.sort(key=lambda s: s["due_date"])
+    out = []
+    for stmt in due[: int(limit)]:
+        row = dict(stmt)
+        try:
+            row["days_until"] = (date.fromisoformat(stmt["due_date"]) - today).days
+        except ValueError:
+            row["days_until"] = None
+        out.append(row)
+    return out

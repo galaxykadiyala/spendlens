@@ -15,6 +15,16 @@ Usage:
 
 import os
 import sys
+
+if sys.version_info < (3, 11):
+    print(
+        f"SpendLens needs Python 3.11 or newer (you have "
+        f"{sys.version_info.major}.{sys.version_info.minor}). "
+        "Create the venv with a newer python3, e.g. `python3.11 -m venv venv`, "
+        "then `pip install -r requirements.txt`."
+    )
+    sys.exit(1)
+
 import signal
 import argparse
 import logging
@@ -126,19 +136,20 @@ def parse_all(files, workers=None):
 # Atomic DB insert (per file)
 # --------------------------------------------------------------------------- #
 def insert_file_atomic(txns):
-    """Insert one file's transactions atomically. Returns count inserted.
+    """Insert one file's transactions atomically.
 
-    Uses an explicit transaction so a mid-insert failure never leaves a file
-    partially populated. (db.insert_transactions also commits atomically; this
-    wraps it defensively and rolls back on error.)
+    Returns ``(inserted, duplicates_skipped)`` — duplicates are rows whose
+    fingerprint already exists (re-import / overlapping statement).
+    (db.insert_transactions_detailed also commits atomically; this wraps it
+    defensively and rolls back on error.)
     """
     if not txns:
-        return 0
+        return 0, 0
     try:
-        return db.insert_transactions(txns)
+        return db.insert_transactions_detailed(txns)
     except Exception as exc:
         logging.getLogger("spendlens.parse").error("Insert failed, rolled back: %s", exc)
-        return 0
+        return 0, 0
 
 
 def _count_category(category):
@@ -161,7 +172,8 @@ def _result_txns(res):
     return res.get("transactions", []) if res else []
 
 
-def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=0):
+def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=0,
+                  duplicates_skipped=0, statements=None):
     print("\n" + "=" * 55)
 
     failed = [(f, r) for f, r in results if r is None]
@@ -177,6 +189,28 @@ def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=
     )
     if rewards_stored:
         print(f"{rewards_stored} reward summaries stored")
+    if duplicates_skipped:
+        print(f"{duplicates_skipped} duplicate transactions skipped "
+              f"(already imported / overlapping statements)")
+
+    # Statement reconciliation: parsed spend vs the statement's total due.
+    # Informative only — total due also reflects previous balance, payments
+    # and credits, so a "warn" means "worth a look", not "parse failed".
+    if statements:
+        counts = {"ok": 0, "warn": 0, "unknown": 0}
+        for stmt in statements:
+            counts[stmt.get("status", "unknown")] = \
+                counts.get(stmt.get("status", "unknown"), 0) + 1
+        print(f"\nReconciliation: {counts['ok']} ok | {counts['warn']} warn | "
+              f"{counts['unknown']} unknown (no total due found)")
+        for stmt in statements:
+            if stmt.get("status") == "warn":
+                coverage = stmt.get("coverage_pct")
+                coverage_txt = f"{coverage:.0f}% of total due" if coverage is not None else "n/a"
+                print(f"   ⚠ {stmt.get('source_file')}: parsed "
+                      f"₹{stmt.get('parsed_total', 0):,.0f} vs total due "
+                      f"₹{stmt.get('total_due', 0):,.0f} ({coverage_txt}) — "
+                      f"check for missed pages or a previous balance")
 
     # Per-card breakdown.
     if ok:
@@ -284,7 +318,7 @@ def main():
         print(f"Monthly income set to ₹{args.income:,.0f}")
     if args.clear:
         db.clear_all()
-        print("Cleared all existing transactions.")
+        print("Cleared all existing transactions and statement records.")
 
     folder = args.folder
     if not os.path.isdir(folder):
@@ -312,9 +346,14 @@ def main():
     # Parse (parallel, interruptible).
     results = parse_all(to_parse, args.workers)
 
-    # Insert each file's rows atomically (skip empty / failed) and store rewards.
+    # Insert each file's rows atomically and store its statement record +
+    # rewards. A statement record is stored even when 0 transactions were
+    # extracted, as long as the card was recognized — that is exactly the
+    # case reconciliation should flag.
     total_new = 0
+    duplicates_skipped = 0
     rewards_stored = 0
+    statements = []
     for f, res in results:
         if interrupted:
             break
@@ -322,24 +361,34 @@ def main():
             continue
         txns = res.get("transactions", [])
         rewards = res.get("rewards")
+        card = res.get("card") or (txns[0]["card"] if txns else "")
         if txns:
-            total_new += insert_file_atomic(txns)
-        if rewards and rewards.get("statement_month"):
-            card = txns[0]["card"] if txns else ""
-            if card:
-                try:
-                    db.insert_reward_summary(card, rewards["statement_month"],
-                                             rewards, Path(f).name)
-                    rewards_stored += 1
-                except Exception as exc:
-                    logging.getLogger("spendlens.parse").error(
-                        "Reward insert failed for %s: %s", Path(f).name, exc)
+            inserted, duplicates = insert_file_atomic(txns)
+            total_new += inserted
+            duplicates_skipped += duplicates
+        statement = res.get("statement")
+        if statement and card:
+            try:
+                if db.upsert_statement(statement):
+                    statements.append(statement)
+            except Exception as exc:
+                logging.getLogger("spendlens.parse").error(
+                    "Statement insert failed for %s: %s", Path(f).name, exc)
+        if rewards and rewards.get("statement_month") and card:
+            try:
+                db.insert_reward_summary(card, rewards["statement_month"],
+                                         rewards, Path(f).name)
+                rewards_stored += 1
+            except Exception as exc:
+                logging.getLogger("spendlens.parse").error(
+                    "Reward insert failed for %s: %s", Path(f).name, exc)
 
     # Optional AI suggestions for unknown merchants.
     if not interrupted:
         run_ai_suggestions()
 
-    print_summary(results, skipped_db, skipped_files, total_new, rewards_stored)
+    print_summary(results, skipped_db, skipped_files, total_new, rewards_stored,
+                  duplicates_skipped=duplicates_skipped, statements=statements)
 
     # Clean exit (0) even on interrupt — progress was saved.
     sys.exit(0)

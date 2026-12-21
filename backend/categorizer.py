@@ -5,6 +5,8 @@ overrides stored in the DB take precedence over the static rules and are applied
 retroactively when added.
 """
 
+import re
+
 try:
     from backend import db
 except ImportError:  # allow `import db` when run from inside the backend folder
@@ -35,6 +37,206 @@ CATEGORY_RULES = {
     'Donations': ['bharat vikas parishad', 'impact guru'],
 }
 
+# --------------------------------------------------------------------------- #
+# Merchant normalization
+# --------------------------------------------------------------------------- #
+# Gateway / channel prefixes banks prepend to the real merchant name, e.g.
+# "RSP*SWIGGY", "PAYU*NETFLIX", "POS AMAZON", "UPI/123456/SWIGGY".
+_GATEWAY_PREFIXES = (
+    "rsp", "payu", "razorpay", "ccavenue", "ind", "iap", "pos", "upi", "upicc",
+    "neft", "imps", "ach", "ecs", "nach", "bil", "vin", "mc", "visa",
+    "mastercard", "rupay", "amex", "paytm", "phonepe", "gpay", "googlepay",
+    "bharatpe", "pinelabs", "pine labs", "worldline", "atom", "billdesk",
+    "juspay", "cashfree", "easebuzz", "instamojo", "dcc", "fcy", "moto",
+    "ecom", "www",
+)
+_PREFIX_RE = re.compile(
+    r"^(?:"
+    + "|".join(re.escape(p) for p in sorted(_GATEWAY_PREFIXES, key=len, reverse=True))
+    + r")\s*[*\/:\-_. ]\s*",
+    re.IGNORECASE,
+)
+
+# Trailing place suffixes statements append, e.g. "SWIGGY BENGALURU IN".
+_PLACE_SUFFIXES = {
+    # cities
+    "bengaluru", "bangalore", "mumbai", "delhi", "hyderabad", "chennai",
+    "pune", "kolkata", "ahmedabad", "jaipur", "kochi", "cochin", "lucknow",
+    "indore", "surat", "nagpur", "gurgaon", "gurugram", "noida", "thane",
+    "goa", "mysore", "mysuru", "coimbatore", "vizag", "visakhapatnam",
+    "bhopal", "patna", "vadodara", "ludhiana", "agra", "nashik", "faridabad",
+    "meerut", "rajkot", "kalyan", "vasai", "varanasi", "srinagar",
+    "aurangabad", "dhanbad", "amritsar", "prayagraj", "allahabad", "ranchi",
+    "howrah", "jabalpur", "gwalior", "vijayawada", "jodhpur", "madurai",
+    "raipur", "kota", "guwahati", "chandigarh", "solapur", "hubli",
+    "tiruchirappalli", "trichy", "bareilly", "moradabad", "aligarh",
+    "tiruppur", "mangalore", "mangaluru", "belgaum", "belagavi",
+    "secunderabad", "ernakulam", "trivandrum", "thiruvananthapuram",
+    "calicut", "kozhikode", "pondicherry", "puducherry", "dehradun",
+    "shimla", "udaipur", "bhubaneswar", "cuttack", "guwahati", "siliguri",
+    # states / regions
+    "karnataka", "maharashtra", "telangana", "kerala", "gujarat",
+    "rajasthan", "haryana", "punjab", "bihar", "odisha", "assam",
+    "jharkhand", "chhattisgarh", "uttarakhand", "goa",
+    # countries / country codes
+    "india", "bharat", "in", "ind", "usa", "us", "uk", "uae", "sg",
+    "singapore", "aus", "canada",
+    # state codes as printed after the city ("PUNE MH", "BENGALURU KA")
+    "mh", "ka", "tn", "dl", "wb", "gj", "kl", "hr", "pb", "rj", "up",
+    "mp", "ts", "ap",
+}
+# Multi-word place suffixes checked before single tokens.
+_PLACE_SUFFIX_PHRASES = (
+    "new delhi", "tamil nadu", "andhra pradesh", "west bengal",
+    "uttar pradesh", "madhya pradesh", "himachal pradesh",
+    "arunachal pradesh", "jammu and kashmir",
+)
+# Legal-form suffixes that don't distinguish merchants for grouping.
+_LEGAL_SUFFIXES = {
+    "pvt", "private", "ltd", "limited", "llp", "inc", "corp", "corporation",
+    "company", "co",
+}
+# Acronyms kept upper-case in display names.
+_ACRONYMS = {
+    "HPCL", "IOCL", "BPCL", "KFC", "PVR", "INOX", "UPI", "ATM", "EMI", "GST",
+    "IGST", "CGST", "SGST", "HDFC", "ICICI", "SBI", "IDFC", "RBL", "HSBC",
+    "MMT", "IRCTC", "BESCOM", "BMTC", "LIC", "NPS", "OTT", "DTH", "FASTAG",
+    "BBPS", "NEFT", "IMPS", "POS", "AI", "IT", "TV", "AC", "DC", "EV",
+    "HP", "MR", "DR", "DMART",
+}
+
+
+def _display_token(token):
+    """Title-case one token, preserving acronyms and mixed-case brands."""
+    if not token:
+        return token
+    if "-" in token:
+        return "-".join(_display_token(part) for part in token.split("-"))
+    upper = token.upper()
+    if upper in {"OF", "AND", "THE", "FOR", "IN", "AT", "ON"}:
+        return upper.capitalize()
+    if upper in _ACRONYMS:
+        return upper
+    if any(ch.isdigit() for ch in token):
+        # e.g. 1MG, 7ELEVEN-ish tokens read better upper-cased when short.
+        return upper if len(token) <= 5 else token.capitalize()
+    if token.isupper() and len(token) <= 2:
+        return upper  # very short all-caps tokens are usually acronyms
+    if not (token.isupper() or token.islower()):
+        return token  # already mixed case (BigBasket, McDonald) — keep as-is
+    # Handle apostrophes: "DOMINO'S" -> "Domino's", "O'BRIEN" -> "O'Brien".
+    parts = token.split("'")
+    titled = []
+    for i, part in enumerate(parts):
+        if not part:
+            titled.append(part)
+        elif i > 0 and len(part) == 1:
+            titled.append(part.lower())
+        else:
+            titled.append(part[:1].upper() + part[1:].lower())
+    return "'".join(titled)
+
+
+def normalize_merchant(description):
+    """Return a clean display/grouping name for a raw statement description.
+
+    Strips payment-gateway prefixes (``RSP*``, ``PAYU*``, ``RAZORPAY*``,
+    ``CCAvenue``, ``IND*``, ``IAP``, ``POS``, ``UPI/`` ...), trailing
+    city/state/country suffixes, legal-form suffixes (Pvt Ltd etc.),
+    trailing reference numbers / long digit runs, and normalizes
+    punctuation spacing and casing (acronyms preserved). The stored
+    transaction description is left untouched — this is used for
+    categorization matching, merchant grouping and fingerprinting.
+
+    >>> normalize_merchant("RSP*SWIGGY BENGALURU IN")
+    'Swiggy'
+    >>> normalize_merchant("PAYU*NETFLIX.COM 9876543210")
+    'Netflix'
+    """
+    if not description:
+        return ""
+    text = re.sub(r"\s+", " ", str(description)).strip(" -|\t")
+    if not text:
+        return ""
+
+    # UPI strings: UPI/<ref>/<merchant>/... — keep the first segment that is
+    # not a numeric/long reference.
+    if re.match(r"upi(?:cc)?/", text, re.IGNORECASE):
+        segments = [seg.strip() for seg in text.split("/")[1:] if seg.strip()]
+        for seg in segments:
+            if not re.fullmatch(r"[\d\-]{4,}", seg) and not re.fullmatch(
+                r"[A-Za-z0-9]{12,}", seg
+            ):
+                text = seg
+                break
+        else:
+            text = segments[0] if segments else text
+
+    # Strip gateway prefixes repeatedly ("POS RSP*SWIGGY" -> "SWIGGY").
+    for _ in range(4):
+        stripped = _PREFIX_RE.sub("", text, count=1).strip()
+        if stripped == text or not stripped:
+            break
+        text = stripped
+    # "M/S " style prefixes.
+    text = re.sub(r"^m\s*/\s*s\s+", "", text, flags=re.IGNORECASE)
+
+    # Domain-style names: AMAZON.IN / NETFLIX.COM / WWW.SWIGGY.IN -> AMAZON etc.
+    text = re.sub(
+        r"\b([A-Za-z0-9\-]+)\.(?:com|in|co|net|org|io|ai)(?:\.[a-z]{2})?\b",
+        r"\1",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Punctuation spacing: gateway stars, slashes, underscores become spaces;
+    # other punctuation is dropped except apostrophes/hyphens inside words.
+    text = re.sub(r"[*\/\\|_#]+", " ", text)
+    text = re.sub(r"[^\w\s'&+\-]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" .-")
+
+    # Drop standalone long digit runs (reference numbers, PIN codes) anywhere,
+    # and trailing alphanumeric reference tokens (TXN12345678, REF998877).
+    tokens = [t for t in text.split(" ") if t and not re.fullmatch(r"\d{5,}", t)]
+    while tokens and re.fullmatch(r"[A-Za-z]*\d{4,}[A-Za-z0-9]*", tokens[-1]):
+        tokens.pop()
+    text = " ".join(tokens)
+
+    # Trailing place / legal suffixes, repeatedly ("... PVT LTD BANGALORE IN").
+    changed = True
+    while changed and text:
+        changed = False
+        low = text.lower()
+        for phrase in _PLACE_SUFFIX_PHRASES:
+            if low.endswith(" " + phrase):
+                text = text[: -(len(phrase) + 1)].strip(" .-")
+                changed = True
+                break
+        if changed:
+            continue
+        tokens = text.split(" ")
+        if len(tokens) > 1:
+            last = tokens[-1].strip(".").lower()
+            if (last in _PLACE_SUFFIXES or last in _LEGAL_SUFFIXES) and \
+                    tokens[-2].strip(".").lower() != "of":
+                text = " ".join(tokens[:-1]).strip(" .-")
+                changed = True
+                continue
+            # Glued city suffix: "TECHNOLOGIESBENGALURU" -> "TECHNOLOGIES".
+            for place in ("bengaluru", "bangalore", "hyderabad", "mumbai",
+                          "chennai", "kolkata", "ahmedabad", "gurugram",
+                          "gurgaon"):
+                if last.endswith(place) and len(last) > len(place) + 2:
+                    tokens[-1] = tokens[-1][: -len(place)]
+                    text = " ".join(tokens).strip(" .-")
+                    changed = True
+                    break
+
+    if not text:
+        return ""
+    return " ".join(_display_token(t) for t in text.split(" ") if t)
+
+
 DEFAULT_CATEGORY = "Miscellaneous"
 
 
@@ -51,11 +253,21 @@ def categorize(description):
     if not description:
         return {"category": DEFAULT_CATEGORY, "confidence": 0.0}
     text = description.lower()
+    # Also match against the normalized merchant name so gateway prefixes,
+    # city suffixes and reference numbers don't hide the merchant
+    # (e.g. "RSP*SWIGGY BENGALURU IN" matches the "swiggy" rule either way,
+    # and "HP-PAY" normalizes to "HP Pay" matching "hp pay").
+    normalized = normalize_merchant(description).lower()
+    haystacks = (text, normalized) if normalized and normalized != text else (text,)
 
     # User overrides take precedence.
     try:
         for pattern, category in db.get_overrides():
-            if pattern and pattern in text:
+            if not pattern:
+                continue
+            pattern_norm = normalize_merchant(pattern).lower()
+            if any(pattern in h or (pattern_norm and pattern_norm in h)
+                   for h in haystacks):
                 return {"category": category, "confidence": 1.0}
     except Exception:
         # DB may not be initialised yet during early parsing — fall through to rules.
@@ -63,7 +275,7 @@ def categorize(description):
 
     for category, keywords in CATEGORY_RULES.items():
         for kw in keywords:
-            if kw in text:
+            if any(kw in h for h in haystacks):
                 return {"category": category, "confidence": 1.0}
     return {"category": DEFAULT_CATEGORY, "confidence": 0.0}
 

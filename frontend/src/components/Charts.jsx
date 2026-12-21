@@ -1,7 +1,7 @@
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, LabelList,
-  Area, Line, ComposedChart,
+  Line, ComposedChart,
 } from 'recharts'
 import { colorFor, formatINR, formatCompactINR, formatMonth, roundINR } from '../api'
 import { chartColors, useTheme } from '../theme'
@@ -17,8 +17,12 @@ const legendStyle = (c) => ({ fontSize: 12, fontFamily: FONT, color: c.legend })
  */
 export function TooltipBox({ active, payload, label, unit = '₹', labelFormatter }) {
   if (!active || !payload || !payload.length) return null
-  const rows = payload.filter((p) => p.value != null && p.dataKey !== '__total')
   const totalRow = payload.find((p) => p.dataKey === '__total')
+  // Stacked charts carry every series in every month (zeros included, so
+  // legend/stack stay stable); the tooltip lists only what was spent.
+  const rows = payload.filter(
+    (p) => p.value != null && p.dataKey !== '__total' && (!totalRow || p.value !== 0)
+  )
   const sorted = [...rows].sort((a, b) => (b.value || 0) - (a.value || 0))
   const fmt = (v) => (unit === '₹' ? `₹${formatINR(v)}` : `${formatINR(v)} ${unit}`)
 
@@ -140,22 +144,27 @@ export function HorizontalBarChart({ data, dataKey = 'total', nameKey = 'name', 
 }
 
 /**
- * Stacked category areas per month with the month's total as a line.
- * Every month gets a tick (interval 0); labels shorten and angle as the
- * range grows so no month is silently skipped.
+ * Stacked category bars per month (top categories + Other) with the
+ * month's total as a line. Discrete bars, no smoothing: months are
+ * buckets, not a continuum, and a smoothed area invents values between
+ * them. Every month gets a tick (interval 0); labels shorten and angle
+ * as the range grows so no month is silently skipped. Category colours
+ * are fixed hexes (same in both themes); axis/legend/grid come from the
+ * theme tokens, so legend, bars and tooltip always agree.
  */
-export function StackedAreaChart({ data, categories, onMonthClick, height = 380, xTickFormatter }) {
+export function StackedBarChart({ data, categories, onMonthClick, height = 380, xTickFormatter }) {
   const c = chartColors(useTheme())
   const crowded = data.length > 7
   return (
     <div
       role="img"
-      aria-label="Stacked area chart of spend by category per month, with the monthly total as a line"
+      aria-label="Stacked bar chart of spend by category per month, with the monthly total as a line"
     >
       <ResponsiveContainer width="100%" height={height}>
         <ComposedChart
           data={data}
           margin={{ left: 4, right: 12, top: 8, bottom: crowded ? 8 : 0 }}
+          barCategoryGap="28%"
           onClick={(e) => {
             if (onMonthClick && e && e.activeLabel) onMonthClick(e.activeLabel)
           }}
@@ -183,7 +192,7 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
           />
           <Tooltip
             content={<TooltipBox labelFormatter={formatMonth} />}
-            cursor={{ stroke: c.accent, strokeOpacity: 0.4, strokeDasharray: '4 4' }}
+            cursor={{ fill: c.cursor }}
           />
           <Legend
             verticalAlign="top"
@@ -193,29 +202,20 @@ export function StackedAreaChart({ data, categories, onMonthClick, height = 380,
             wrapperStyle={{ ...legendStyle(c), paddingBottom: 12 }}
             formatter={(value) => (value === '__total' ? 'Monthly total (line)' : value)}
           />
-          <defs>
-            {categories.map((cat, i) => (
-              <linearGradient key={cat} id={`area-grad-${i}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={colorFor(cat, i)} stopOpacity={0.75} />
-                <stop offset="100%" stopColor={colorFor(cat, i)} stopOpacity={0.25} />
-              </linearGradient>
-            ))}
-          </defs>
           {categories.map((cat, i) => (
-            <Area
+            <Bar
               key={cat}
-              type="monotone"
               dataKey={cat}
               name={cat}
               stackId="1"
-              stroke={colorFor(cat, i)}
-              fill={`url(#area-grad-${i})`}
-              fillOpacity={1}
-              strokeWidth={1.5}
+              fill={colorFor(cat, i)}
+              fillOpacity={cat === 'Other' ? 0.55 : 0.88}
+              maxBarSize={44}
+              radius={i === categories.length - 1 ? [4, 4, 0, 0] : [0, 0, 0, 0]}
             />
           ))}
           <Line
-            type="monotone"
+            type="linear"
             dataKey="__total"
             name="Monthly total (line)"
             stroke={c.accent}

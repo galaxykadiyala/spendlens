@@ -4,9 +4,11 @@ Single source of truth for the schema, connection handling, inserts, queries and
 settings. Everything else in the backend talks to the database through this module.
 """
 
+import copy
 import hashlib
 import os
 import sqlite3
+import threading
 from collections import Counter
 from datetime import date, datetime, timedelta
 
@@ -161,6 +163,11 @@ CREATE TABLE IF NOT EXISTS card_reward_rates (
 CREATE INDEX IF NOT EXISTS idx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_card ON transactions(card);
 CREATE INDEX IF NOT EXISTS idx_category ON transactions(category);
+CREATE INDEX IF NOT EXISTS idx_txn_card_date ON transactions(card, date);
+CREATE INDEX IF NOT EXISTS idx_txn_category_date ON transactions(category, date);
+CREATE INDEX IF NOT EXISTS idx_txn_source_file ON transactions(source_file);
+CREATE INDEX IF NOT EXISTS idx_stmt_card_due ON statements(card, due_date);
+CREATE INDEX IF NOT EXISTS idx_stmt_due_date ON statements(due_date);
 """
 
 
@@ -176,6 +183,121 @@ def connect():
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+# --------------------------------------------------------------------------- #
+# Data-version counter + payload cache
+#
+# Aggregates over the full transaction set (credit-type annotation, card
+# enrichment, rewards, EMI plans, statement payment status) are cached in
+# process and keyed by a cheap version query. The version is a counter in
+# `settings` bumped by SQLite triggers on every table those payloads read,
+# so ANY write invalidates — parse/insert, recategorize, exclude, review
+# decisions, card/rate edits — including writes from another process
+# (parse.py CLI), which an in-process counter would miss. The key also
+# carries the DB path (tests / DB_PATH switches) plus transaction
+# count/max-id, so swapping the DB file cannot serve a stale payload.
+# --------------------------------------------------------------------------- #
+_VERSION_TABLES = (
+    "transactions", "statements", "cards", "card_reward_rates",
+    "reward_points", "transaction_points", "transaction_user_actions",
+    "emi_reviews", "category_overrides", "budgets",
+)
+
+_cache_lock = threading.RLock()
+_cache = {}
+
+
+def _install_version_triggers(conn):
+    """Seed the data_version counter and (re)create its bump triggers."""
+    if not _table_exists(conn, "settings"):
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('data_version', '0')"
+    )
+    for table in _VERSION_TABLES:
+        if not _table_exists(conn, table):
+            continue
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS trg_data_version_{table}_{op.lower()} "
+                f"AFTER {op} ON {table} BEGIN "
+                "INSERT INTO settings (key, value) VALUES ('data_version', '1') "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = CAST(settings.value AS INTEGER) + 1; END"
+            )
+    # Settings writes (e.g. monthly income) also invalidate aggregates —
+    # except the counter's own updates, which must not recurse.
+    for op, ref in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")):
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS trg_data_version_settings_{op.lower()} "
+            f"AFTER {op} ON settings WHEN {ref}.key != 'data_version' BEGIN "
+            "INSERT INTO settings (key, value) VALUES ('data_version', '1') "
+            "ON CONFLICT(key) DO UPDATE SET "
+            "value = CAST(settings.value AS INTEGER) + 1; END"
+        )
+
+
+def data_version():
+    """Cheap version key for cached payloads; changes on any relevant write.
+
+    One indexed settings lookup plus transaction count/max-id. Self-heals
+    on a DB that predates the triggers (installs them, then reads). If the
+    schema is not there at all, returns a never-repeating key so callers
+    always recompute (and surface the real error from their own query).
+    """
+    path = os.path.abspath(get_db_path())
+    conn = connect()
+    try:
+        if not (_table_exists(conn, "settings")
+                and _table_exists(conn, "transactions")):
+            return (path, None, object())
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'data_version'"
+        ).fetchone()
+        if row is None:
+            _install_version_triggers(conn)
+            conn.commit()
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'data_version'"
+            ).fetchone()
+        agg = conn.execute(
+            "SELECT COUNT(*) AS c, MAX(id) AS m FROM transactions"
+        ).fetchone()
+        return (path, row["value"] if row else None, agg["c"], agg["m"])
+    except sqlite3.Error:
+        return (path, None, object())
+    finally:
+        conn.close()
+
+
+def cached_payload(key, builder, copy_fn=None):
+    """Return ``builder()`` cached under ``key`` until the data version moves.
+
+    The stored value is copied on the way out (deepcopy by default) so
+    callers mutating a payload cannot pollute the cache. Builders may
+    nest (RLock): e.g. missed-earnings reuses the cached card list and
+    matrix. A builder that itself writes (card seeding) bumps the
+    version, so its result is stored under the pre-build key and simply
+    rebuilt once next call.
+    """
+    duplicate = copy_fn or copy.deepcopy
+    with _cache_lock:
+        version = data_version()
+        entry = _cache.get(key)
+        if entry is not None and entry[0] == version:
+            return duplicate(entry[1])
+        value = builder()
+        if len(_cache) > 64:
+            _cache.clear()
+        _cache[key] = (version, value)
+        return duplicate(value)
+
+
+def clear_cache():
+    """Drop every cached payload (tests / explicit invalidation)."""
+    with _cache_lock:
+        _cache.clear()
 
 
 # Columns added after the initial release — migrated in safely for existing DBs.
@@ -495,6 +617,19 @@ def init_db():
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_txn_type ON transactions(txn_type)"
         )
+        # Composite indexes for the aggregate/list query shapes. Created
+        # here (after _migrate) because excluded/txn_type are migrated
+        # columns an old DB may not have when SCHEMA first runs.
+        for ddl in (
+            "CREATE INDEX IF NOT EXISTS idx_txn_excluded_date "
+            "ON transactions(excluded, date)",
+            "CREATE INDEX IF NOT EXISTS idx_txn_excluded_type_date "
+            "ON transactions(excluded, txn_type, date)",
+            "CREATE INDEX IF NOT EXISTS idx_txn_card_excluded_date "
+            "ON transactions(card, excluded, date)",
+        ):
+            conn.execute(ddl)
+        _install_version_triggers(conn)
         _seed_cards(conn)
         # Seed default monthly income only if not already set.
         cur = conn.execute("SELECT value FROM settings WHERE key = 'monthly_income'")
@@ -818,29 +953,51 @@ def set_suggestion(txn_id, suggested_category, confidence):
         conn.close()
 
 
-def get_review_queue():
+_REVIEW_QUEUE_WHERE = (
+    "WHERE excluded = 0 "
+    "AND COALESCE(txn_type, 'debit') = 'debit' "
+    "AND ( "
+    "    (category IN ('Miscellaneous', 'Refunds') AND confidence < 1.0) "
+    "    OR (confidence < 0.7 AND category NOT IN ('Miscellaneous', 'Refunds')) "
+    ") "
+)
+
+
+def get_review_queue(limit=None, offset=0):
     """Transactions needing review: Miscellaneous OR confidence < 0.7.
 
     Only debits queue — payments, refunds, cashback, reversals, fees
     and interest never need a category prompt (a refund nets against
     its purchase; a payment settles the bill). Ordered by amount DESC
-    so the highest-impact items surface first.
+    so the highest-impact items surface first. ``limit``/``offset``
+    page the result; the default returns the whole queue.
     """
     conn = connect()
     try:
-        cur = conn.execute(
+        sql = (
             "SELECT id, date, description, amount, card, category, "
             "suggested_category, confidence, txn_type, is_credit "
-            "FROM transactions "
-            "WHERE excluded = 0 "
-            "AND COALESCE(txn_type, 'debit') = 'debit' "
-            "AND ( "
-            "    (category IN ('Miscellaneous', 'Refunds') AND confidence < 1.0) "
-            "    OR (confidence < 0.7 AND category NOT IN ('Miscellaneous', 'Refunds')) "
-            ") "
+            f"FROM transactions {_REVIEW_QUEUE_WHERE}"
             "ORDER BY amount DESC, id DESC"
         )
+        params = []
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([int(limit), int(offset)])
+        cur = conn.execute(sql, params)
         return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def review_queue_count():
+    """Total rows in the review queue (for paginated responses)."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS c FROM transactions {_REVIEW_QUEUE_WHERE}"
+        ).fetchone()
+        return int(row["c"] or 0)
     finally:
         conn.close()
 
@@ -936,8 +1093,18 @@ def all_transactions(include_excluded=False):
     """Return transactions ordered by date (used for aggregates / CSV export).
 
     Excludes ``excluded = 1`` rows by default so all dashboard aggregates ignore
-    them; pass ``include_excluded=True`` for a complete raw dump.
+    them; pass ``include_excluded=True`` for a complete raw dump. The
+    annotated set is cached per data version (see ``cached_payload``);
+    rows are shallow-copied out so callers may annotate/mutate freely.
     """
+    return cached_payload(
+        ("all_transactions", bool(include_excluded)),
+        lambda: _all_transactions_uncached(include_excluded),
+        copy_fn=lambda rows: [dict(r) for r in rows],
+    )
+
+
+def _all_transactions_uncached(include_excluded=False):
     rows, _ = query_transactions(order_by="date", order_dir="ASC",
                                  include_excluded=include_excluded)
     conn = connect()
@@ -1114,8 +1281,18 @@ def insert_transaction_points(rows):
         conn.close()
 
 
-def get_reward_summary():
-    """All reward_points rows ordered by card, then statement_month."""
+def get_reward_summary(limit=None, offset=0):
+    """All reward_points rows ordered by card, then statement_month.
+
+    Cached per data version; ``limit``/``offset`` page the result.
+    """
+    rows = cached_payload("reward_summary", _reward_summary_uncached)
+    if limit is not None:
+        rows = rows[int(offset):int(offset) + int(limit)]
+    return rows
+
+
+def _reward_summary_uncached():
     conn = connect()
     try:
         cur = conn.execute(
@@ -1127,33 +1304,31 @@ def get_reward_summary():
 
 
 def get_points_by_card():
-    """Per-card rollup: [{card, latest_balance, total_earned, months_tracked}]."""
-    conn = connect()
-    try:
-        cur = conn.execute(
-            "SELECT card, "
-            "       SUM(earned) AS total_earned, "
-            "       COUNT(*) AS months_tracked "
-            "FROM reward_points GROUP BY card"
-        )
-        out = []
-        for r in cur.fetchall():
-            card = r["card"]
-            # latest_balance = closing_balance of the most recent statement_month.
-            lb = conn.execute(
-                "SELECT closing_balance FROM reward_points "
-                "WHERE card = ? ORDER BY statement_month DESC LIMIT 1",
-                (card,),
-            ).fetchone()
-            out.append({
-                "card": card,
-                "latest_balance": int(lb["closing_balance"]) if lb else 0,
-                "total_earned": int(r["total_earned"] or 0),
-                "months_tracked": int(r["months_tracked"] or 0),
-            })
-        return out
-    finally:
-        conn.close()
+    """Per-card rollup: [{card, latest_balance, total_earned, months_tracked}].
+
+    One ordered scan (no per-card query); latest_balance is the
+    closing_balance of the most recent statement_month. Cached.
+    """
+    def build():
+        conn = connect()
+        try:
+            by_card = {}
+            for r in conn.execute(
+                "SELECT card, statement_month, earned, closing_balance "
+                "FROM reward_points ORDER BY card, statement_month"
+            ):
+                entry = by_card.setdefault(r["card"], {
+                    "card": r["card"], "latest_balance": 0,
+                    "total_earned": 0, "months_tracked": 0,
+                })
+                entry["total_earned"] += int(r["earned"] or 0)
+                entry["months_tracked"] += 1
+                entry["latest_balance"] = int(r["closing_balance"] or 0)
+            return list(by_card.values())
+        finally:
+            conn.close()
+
+    return cached_payload("points_by_card", build)
 
 
 # --------------------------------------------------------------------------- #
@@ -1351,7 +1526,8 @@ def _effective_period_end(stmt):
     return due - timedelta(days=15) if due else None
 
 
-def enrich_statements_with_payment_status(statements, transactions, today=None):
+def enrich_statements_with_payment_status(statements, transactions, today=None,
+                                          latest_txn_by_card=None):
     """Return copies of statement dicts with payment-status fields added.
 
     Heuristic (a payment is only visible once a later statement that
@@ -1386,14 +1562,22 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
     enriched = dedupe_statements([dict(s) for s in statements])
 
     payments_by_card = {}
-    latest_txn_by_card = {}
+    # Callers that pass only payment-candidate rows (the fast path) supply
+    # the per-card latest-transaction dates separately; otherwise derive
+    # them from the full transaction set as before.
+    latest_by_card = {}
+    for card, value in (latest_txn_by_card or {}).items():
+        parsed = _as_date(value)
+        if card and parsed is not None:
+            latest_by_card[card] = parsed
     for t in transactions:
         card = t.get("card")
         txn_date = _as_date(t.get("date"))
         if not card or txn_date is None:
             continue
-        if card not in latest_txn_by_card or txn_date > latest_txn_by_card[card]:
-            latest_txn_by_card[card] = txn_date
+        if latest_txn_by_card is None and (
+                card not in latest_by_card or txn_date > latest_by_card[card]):
+            latest_by_card[card] = txn_date
         if _is_payment_row(t):
             payments_by_card.setdefault(card, []).append(
                 (txn_date, abs(float(t.get("amount") or 0)))
@@ -1496,7 +1680,7 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
             elif allocated > 0:
                 status = "partial"
             elif due is not None and (
-                (latest_txn_by_card.get(stmt.get("card")) or date.min) > due
+                (latest_by_card.get(stmt.get("card")) or date.min) > due
                 or (latest_period_end_by_card.get(stmt.get("card"))
                     or date.min) > due
             ):
@@ -1512,17 +1696,53 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
     return enriched
 
 
-def get_statements_with_payment_status(card=None, today=None):
+def get_statements_with_payment_status(card=None, today=None, limit=None,
+                                       offset=0):
     """All statements (newest due date first) with payment status.
 
     Allocation runs over every statement of a card even when ``card``
     filters the result, so a payment is never double-counted.
+    ``limit``/``offset`` page the enriched result. Cached per data
+    version + day (``days_until``/``is_overdue`` are date-relative).
     """
-    enriched = enrich_statements_with_payment_status(
-        get_statements(), all_transactions(), today=today
-    )
+    resolved_today = _as_date(today) or date.today()
+
+    def build():
+        # Fast path: payment allocation only needs payment-candidate
+        # rows plus each card's latest transaction date — not the full
+        # annotated transaction set. The candidate predicate is a
+        # superset of _is_payment_row (typed payment/refund, any credit,
+        # or a negative amount), and _is_payment_row still decides.
+        conn = connect()
+        try:
+            if _table_exists(conn, "transactions"):
+                candidates = [dict(r) for r in conn.execute(
+                    "SELECT card, date, amount, description, txn_type, "
+                    "is_credit FROM transactions WHERE excluded = 0 AND ("
+                    "COALESCE(is_credit, 0) = 1 OR amount < 0 "
+                    "OR COALESCE(txn_type, '') IN ('payment', 'refund'))"
+                )]
+                latest = {
+                    r["card"]: r["latest"] for r in conn.execute(
+                        "SELECT card, MAX(date) AS latest FROM transactions "
+                        "WHERE excluded = 0 GROUP BY card"
+                    ) if r["card"]
+                }
+            else:
+                candidates, latest = [], {}
+        finally:
+            conn.close()
+        return enrich_statements_with_payment_status(
+            get_statements(), candidates, today=resolved_today,
+            latest_txn_by_card=latest,
+        )
+
+    enriched = cached_payload(
+        ("statements_with_payment_status", resolved_today.isoformat()), build)
     if card:
         enriched = [s for s in enriched if s.get("card") == card]
+    if limit is not None:
+        enriched = enriched[int(offset):int(offset) + int(limit)]
     return enriched
 
 
@@ -1691,14 +1911,21 @@ def _card_rates(conn, card_id):
     return {r["category"]: float(r["rate_per_100"]) for r in rows}
 
 
-def _enrich_card(conn, row, today):
-    """Attach spend, waiver progress, points and rate detail to a card row."""
+def _enrich_card(conn, row, today, card_rows=None, rates=None, points=None):
+    """Attach spend, waiver progress, points and rate detail to a card row.
+
+    ``card_rows``/``rates``/``points`` let ``list_cards`` batch what used
+    to be a full ``all_transactions()`` reload plus three queries PER
+    card; when omitted (single-card path) they are fetched here.
+    ``points`` is ``(latest_closing_balance_or_None, total_earned)``.
+    """
     card = dict(row)
     name = card["name"]
     # Net spend: debits minus explicit/matched refunds, cashback and
     # reversals; payments and unmatched credits never net. Computed in
     # Python over annotated rows so the refund guard applies here too.
-    card_rows = [r for r in all_transactions() if r.get("card") == name]
+    if card_rows is None:
+        card_rows = [r for r in all_transactions() if r.get("card") == name]
     totals = aggregate_types(card_rows)
     card["total_spend"] = round(totals["net_spend"], 2)
     card["transaction_count"] = totals["count"]
@@ -1716,6 +1943,9 @@ def _enrich_card(conn, row, today):
     # the latest statement closing balance from reward_points.
     if card.get("points_balance") is not None:
         card["points_balance_source"] = "configured"
+    elif points is not None:
+        card["points_balance"] = points[0]
+        card["points_balance_source"] = "statement" if points[0] is not None else None
     else:
         latest = conn.execute(
             "SELECT closing_balance FROM reward_points WHERE card = ? "
@@ -1741,13 +1971,13 @@ def _enrich_card(conn, row, today):
     # Fee-waiver progress from trailing purchase spend (credits excluded).
     period = int(card.get("fee_waiver_period_months") or 12)
     window_start = _subtract_months(today, period)
-    trailing = conn.execute(
-        "SELECT COALESCE(SUM(amount), 0) AS total FROM transactions "
-        "WHERE card = ? AND excluded = 0 AND COALESCE(is_credit, 0) = 0 "
-        "AND date > ? AND date <= ?",
-        (name, window_start.isoformat(), today.isoformat()),
-    ).fetchone()
-    trailing_spend = round(float(trailing["total"] or 0), 2)
+    # card_rows are already excluded-filtered; same predicate as the SQL
+    # this replaces (non-credit rows inside the trailing window).
+    trailing_spend = round(sum(
+        float(r.get("amount") or 0) for r in card_rows
+        if not r.get("is_credit")
+        and window_start.isoformat() < str(r.get("date") or "") <= today.isoformat()
+    ), 2)
     threshold = card.get("fee_waiver_threshold")
     if threshold:
         remaining = round(max(float(threshold) - trailing_spend, 0.0), 2)
@@ -1765,7 +1995,8 @@ def _enrich_card(conn, row, today):
     card["trailing_spend"] = trailing_spend
     card["fee_waiver"] = waiver
 
-    rates = _card_rates(conn, card["id"])
+    if rates is None:
+        rates = _card_rates(conn, card["id"])
     card["reward_rates"] = [
         {"category": cat, "rate_per_100": rate}
         for cat, rate in sorted(rates.items())
@@ -1785,11 +2016,14 @@ def _enrich_card(conn, row, today):
         round(balance * pv, 2) if balance is not None and pv else None)
     card["points_cash_value_inr"] = (
         round(balance * cv, 2) if balance is not None and cv else None)
-    earned_row = conn.execute(
-        "SELECT COALESCE(SUM(earned), 0) AS earned FROM reward_points "
-        "WHERE card = ?", (name,),
-    ).fetchone()
-    card["points_earned_total"] = int(earned_row["earned"] or 0)
+    if points is not None:
+        card["points_earned_total"] = int(points[1] or 0)
+    else:
+        earned_row = conn.execute(
+            "SELECT COALESCE(SUM(earned), 0) AS earned FROM reward_points "
+            "WHERE card = ?", (name,),
+        ).fetchone()
+        card["points_earned_total"] = int(earned_row["earned"] or 0)
     card["points_earned_value_inr"] = (
         round(card["points_earned_total"] * pv, 2) if pv else None)
     card["effective_returns"] = [
@@ -1806,10 +2040,18 @@ def list_cards(today=None, include_archived=False):
 
     Seeds entities from distinct transaction cards first, so a card that only
     exists as a string on transactions still shows up (and is editable).
+    Cached per data version + day (waiver/expiry fields are date-relative).
     """
     today = today or date.today()
     if isinstance(today, str):
         today = date.fromisoformat(today)
+    return cached_payload(
+        ("list_cards", today.isoformat(), bool(include_archived)),
+        lambda: _list_cards_uncached(today, include_archived),
+    )
+
+
+def _list_cards_uncached(today, include_archived=False):
     conn = connect()
     try:
         conn.executescript(SCHEMA)
@@ -1821,7 +2063,39 @@ def list_cards(today=None, include_archived=False):
         if not include_archived:
             sql += " WHERE COALESCE(archived, 0) = 0"
         rows = conn.execute(sql).fetchall()
-        cards = [_enrich_card(conn, r, today) for r in rows]
+        # Batch enrichment inputs once: annotated transactions grouped by
+        # card, all reward rates, and reward-point rollups. Previously
+        # each card reloaded/re-annotated the full transaction set.
+        rows_by_card = {}
+        for r in all_transactions():
+            rows_by_card.setdefault(r.get("card"), []).append(r)
+        rates_by_card = {}
+        for r in conn.execute(
+            "SELECT card_id, category, rate_per_100 FROM card_reward_rates "
+            "ORDER BY category"
+        ):
+            rates_by_card.setdefault(r["card_id"], {})[r["category"]] = float(
+                r["rate_per_100"])
+        points_by_card = {}
+        if _table_exists(conn, "reward_points"):
+            for r in conn.execute(
+                "SELECT card, earned, closing_balance FROM reward_points "
+                "ORDER BY card, statement_month"
+            ):
+                latest, earned = points_by_card.get(r["card"], (None, 0))
+                points_by_card[r["card"]] = (
+                    int(r["closing_balance"] or 0),
+                    earned + int(r["earned"] or 0),
+                )
+        cards = [
+            _enrich_card(
+                conn, r, today,
+                card_rows=rows_by_card.get(r["name"], []),
+                rates=rates_by_card.get(r["id"], {}),
+                points=points_by_card.get(r["name"], (None, 0)),
+            )
+            for r in rows
+        ]
         cards.sort(key=lambda c: (-c["total_spend"], c["name"].lower()))
         return cards
     finally:
@@ -2226,10 +2500,22 @@ def _card_return_pct(card, category):
     return preset_return_pct(preset, category)
 
 
-def reward_matrix(today=None):
+def reward_matrix(today=None, cards=None):
     """Best-card matrix: per category, every card ranked by effective
-    return % at best-value redemption."""
-    cards = list_cards(today=today)
+    return % at best-value redemption. Cached per data version + day;
+    ``cards`` lets callers that already listed cards reuse them."""
+    if cards is not None:
+        return _reward_matrix(cards)
+    resolved = today or date.today()
+    if isinstance(resolved, str):
+        resolved = date.fromisoformat(resolved)
+    return cached_payload(
+        ("reward_matrix", resolved.isoformat()),
+        lambda: _reward_matrix(list_cards(today=resolved)),
+    )
+
+
+def _reward_matrix(cards):
     matrix = []
     for category in MATRIX_CATEGORIES:
         ranked = []
@@ -2267,11 +2553,18 @@ def missed_earnings(months=12, today=None):
     today = today or date.today()
     if isinstance(today, str):
         today = date.fromisoformat(today)
+    return cached_payload(
+        ("missed_earnings", int(months), today.isoformat()),
+        lambda: _missed_earnings_uncached(months, today),
+    )
+
+
+def _missed_earnings_uncached(months, today):
     start = _subtract_months(today, int(months))
     cards = list_cards(today=today)
     by_name = {c["name"]: c for c in cards}
     best_by_cat = {}
-    for row in reward_matrix(today=today):
+    for row in reward_matrix(today=today, cards=cards):
         if row["ranked"]:
             best_by_cat[row["category"]] = row["ranked"][0]
     conn = connect()
@@ -2338,9 +2631,20 @@ def missed_earnings(months=12, today=None):
 
 def reward_playbook(today=None):
     """Optimization playbook: routing rules, per-card redemption/caps/
-    expiry/waiver actions. Computed locally from config + history."""
+    expiry/waiver actions. Computed locally from config + history.
+    Cached per data version + day."""
+    resolved = today or date.today()
+    if isinstance(resolved, str):
+        resolved = date.fromisoformat(resolved)
+    return cached_payload(
+        ("reward_playbook", resolved.isoformat()),
+        lambda: _reward_playbook_uncached(resolved),
+    )
+
+
+def _reward_playbook_uncached(today):
     cards = list_cards(today=today)
-    matrix = reward_matrix(today=today)
+    matrix = reward_matrix(today=today, cards=cards)
     routing = [{
         "category": row["category"], "use_card": row["best_card"],
         "return_pct": row["best_return_pct"],

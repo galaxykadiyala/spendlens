@@ -25,6 +25,7 @@ if sys.version_info < (3, 11):
         f"{sys.version_info.major}.{sys.version_info.minor}). "
         "Create the venv with a newer python3, e.g. `python3.11 -m venv venv`."
     )
+from functools import wraps
 from typing import List, Optional
 from collections import defaultdict, OrderedDict
 
@@ -84,6 +85,29 @@ app.add_middleware(
 @app.on_event("startup")
 def _startup():
     db.init_db()
+
+
+def _int_or(value, default):
+    """Endpoint functions are also called directly in tests, where a
+    ``Query(...)`` default arrives unresolved; fall back then."""
+    return value if isinstance(value, int) else default
+
+
+def _cached(name):
+    """Cache a GET payload per data version + day (see db.cached_payload).
+
+    Aggregate endpoints recompute over the full transaction set; the
+    payload only changes when the data does (trigger-bumped version) or
+    the calendar day rolls (due-soon / waiver / current-month fields).
+    """
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            key = (name, date.today().isoformat(), args,
+                   tuple(sorted(kwargs.items())))
+            return db.cached_payload(key, lambda: fn(*args, **kwargs))
+        return wrapper
+    return decorator
 
 
 # --------------------------------------------------------------------------- #
@@ -300,6 +324,7 @@ def _rent_warnings(transactions, category_by_id):
 # Routes
 # --------------------------------------------------------------------------- #
 @app.get("/api/summary")
+@_cached("summary")
 def get_summary():
     txns = db.all_transactions()
     income = db.get_monthly_income()
@@ -484,6 +509,7 @@ def post_auto_exclude_refunds():
 
 
 @app.get("/api/categories")
+@_cached("categories")
 def get_categories():
     txns = db.all_transactions()
     income = db.get_monthly_income()
@@ -540,6 +566,7 @@ def get_categories():
 
 
 @app.get("/api/monthly")
+@_cached("monthly")
 def get_monthly():
     """Per month+category typed totals; ``total`` is net spend."""
     txns = db.all_transactions()
@@ -581,7 +608,8 @@ def get_monthly():
 
 
 @app.get("/api/merchants")
-def get_merchants():
+@_cached("merchants")
+def get_merchants(limit: int = Query(20, ge=1, le=200)):
     """Top merchants by net spend, grouped by normalized name so gateway/
     city variants count as one merchant and refunds net against it."""
     txns = db.all_transactions()
@@ -602,7 +630,8 @@ def get_merchants():
         if d and (a["last_seen"] is None or d > a["last_seen"]):
             a["last_seen"] = d
     ranked = sorted(
-        agg.items(), key=lambda kv: kv[1]["totals"]["net_spend"], reverse=True)[:20]
+        agg.items(), key=lambda kv: kv[1]["totals"]["net_spend"],
+        reverse=True)[:_int_or(limit, 20)]
     return [
         {
             "merchant": name,
@@ -624,7 +653,9 @@ def get_merchants():
 
 
 @app.get("/api/statements")
-def get_statements(card: str = Query(None)):
+def get_statements(card: str = Query(None),
+                   limit: int = Query(None, ge=1, le=1000),
+                   offset: int = Query(0, ge=0)):
     """Statement records, newest due date first.
 
     Each row carries its reconciliation ``status`` plus the
@@ -632,7 +663,8 @@ def get_statements(card: str = Query(None)):
     paid/partial/unpaid/unknown, ``amount_paid``,
     ``amount_remaining``, ``days_until``, ``is_overdue``).
     """
-    return db.get_statements_with_payment_status(card=card)
+    return db.get_statements_with_payment_status(
+        card=card, limit=_int_or(limit, None), offset=_int_or(offset, 0))
 
 
 @app.get("/api/statements/latest")
@@ -671,6 +703,7 @@ def post_monthly_report(month: str = Query(None)):
 
 
 @app.get("/api/cards")
+@_cached("cards")
 def get_cards():
     """Card entities enriched with netted spend, waiver progress and points.
 
@@ -691,6 +724,9 @@ def get_cards():
         digits = re.sub(r"\D", "", str(t.get("card_number") or ""))
         if len(digits) >= 4:
             last4_by_card[t.get("card") or "Unknown"] = digits[-4:]
+    txns_by_card = defaultdict(list)
+    for t in txns:
+        txns_by_card[t.get("card") or "Unknown"].append(t)
     result = []
     seen = set()
     archived = {c["name"] for c in db.list_cards(include_archived=True)
@@ -703,7 +739,7 @@ def get_cards():
         entry["last4"] = last4_by_card.get(name)
         ct = grouped.get(name)
         if ct is not None:
-            card_txns = [t for t in txns if (t.get("card") or "Unknown") == name]
+            card_txns = txns_by_card.get(name, [])
             cat_grouped = _group_totals(
                 card_txns,
                 lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
@@ -766,6 +802,7 @@ def get_cards():
 
 
 @app.get("/api/emi")
+@_cached("emi")
 def get_emi():
     """Derived EMI plans: schedule, monthly outflow and remaining estimate.
 
@@ -889,6 +926,7 @@ def delete_card(card_id: int):
 
 
 @app.get("/api/insights")
+@_cached("insights")
 def get_insights():
     txns = db.all_transactions()
     income = db.get_monthly_income()
@@ -1152,7 +1190,8 @@ def delete_rule(pattern: str = Query(...)):
 
 
 @app.get("/api/review-queue")
-def get_review_queue():
+def get_review_queue(limit: int = Query(None, ge=1, le=1000),
+                     offset: int = Query(0, ge=0)):
     """Transactions needing categorization (Miscellaneous or confidence < 0.7).
 
     Ordered by amount DESC so the highest-value items are reviewed first.
@@ -1167,8 +1206,15 @@ def get_review_queue():
             in ("Miscellaneous", "Refunds")
             or ((r.get("confidence") or 0) < 0.7
                 and category_by_id.get(r["id"]) == r["category"])]
+    # Paginate after the effective-category filter, so pages and the
+    # total describe the queue the user actually sees.
+    total = len(rows)
+    limit = _int_or(limit, None)
+    if limit is not None:
+        offset = _int_or(offset, 0)
+        rows = rows[offset:offset + limit]
     return {
-        "total": len(rows),
+        "total": total,
         "transactions": [
             {
                 "id": r["id"],
@@ -1233,12 +1279,15 @@ def post_bulk_categorize(items: List[BulkCategorizeItem]):
 
 
 @app.get("/api/rewards/summary")
-def get_rewards_summary():
+def get_rewards_summary(limit: int = Query(None, ge=1, le=1000),
+                        offset: int = Query(0, ge=0)):
     """All reward-point summaries (one row per card+month)."""
-    return db.get_reward_summary()
+    return db.get_reward_summary(
+        limit=_int_or(limit, None), offset=_int_or(offset, 0))
 
 
 @app.get("/api/rewards/rates")
+@_cached("rewards_rates")
 def get_rewards_rates():
     """Effective reward rate per card: total_points / net spend * 100."""
     summaries = db.get_points_by_card()
@@ -1276,6 +1325,7 @@ def get_rewards_rates():
 
 
 @app.get("/api/rewards/optimize")
+@_cached("rewards_optimize")
 def get_rewards_optimize():
     """Per-category 'best card' recommendations where breakdown data exists.
 

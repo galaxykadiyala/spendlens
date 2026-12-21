@@ -294,7 +294,7 @@ def _round(x):
     return round(float(x or 0), 2)
 
 
-def _double_count_risk(plan_rows, monthly_amount, tenure, all_rows,
+def _double_count_risk(plan_rows, monthly_amount, tenure, candidate_rows,
                        card, merchant_key, first_month):
     """Flag a possible original-purchase + EMI double count. Flag only.
 
@@ -304,17 +304,17 @@ def _double_count_risk(plan_rows, monthly_amount, tenure, all_rows,
         purchase left on the card alongside the EMI debits), or
       * amount ≈ one monthly debit inside the EMI window (an untagged
         instalment, or the same debit counted twice).
+
+    ``candidate_rows`` is the pre-filtered non-EMI debit set for this
+    card+merchant (indexed once in ``build_emi_plans``); scanning every
+    transaction and re-running EMI detection per plan was O(plans ×
+    transactions) and dominated the endpoint.
     """
     if not monthly_amount:
         return None
     candidates = []
-    for row in all_rows:
-        if row.get("is_credit") or detect_emi(row) is not None:
-            continue
-        if (row.get("card") or "") != card:
-            continue
-        if normalize_merchant(row.get("description") or "").lower() != merchant_key:
-            continue
+    last_month = max((r.get("date") or "")[:7] for r in plan_rows)
+    for row in candidate_rows:
         amount = float(row.get("amount") or 0)
         month = (row.get("date") or "")[:7]
         if not amount or not month:
@@ -326,7 +326,6 @@ def _double_count_risk(plan_rows, monthly_amount, tenure, all_rows,
                           f"(monthly × {tenure}) near the first instalment — "
                           "possible original purchase counted as well as the EMI debits")
         if reason is None and abs(amount - monthly_amount) <= 0.02 * monthly_amount:
-            last_month = max((r.get("date") or "")[:7] for r in plan_rows)
             if first_month <= month <= _month_add(last_month, 1):
                 reason = ("amount matches one monthly EMI debit but the row is "
                           "not tagged as EMI — possible untagged instalment or duplicate")
@@ -370,9 +369,16 @@ def build_emi_plans(transactions, today=None, reviews=None):
 
     groups = {}
     conversions = {}
+    # Non-EMI debits indexed by (card, normalised merchant) for the
+    # double-count check, built in the same single detection pass.
+    non_emi_by_merchant = {}
     for row in rows:
         meta = detect_emi(row)
         if meta is None:
+            if not row.get("is_credit"):
+                key = (row.get("card") or "",
+                       normalize_merchant(row.get("description") or "").lower())
+                non_emi_by_merchant.setdefault(key, []).append(row)
             continue
         key = (row.get("card") or "Unknown", meta["merchant"].lower())
         if meta["kind"] == "conversion":
@@ -528,7 +534,8 @@ def build_emi_plans(transactions, today=None, reviews=None):
             "counter_reset": counter_reset,
             "schedule": schedule,
             "double_count_risk": _double_count_risk(
-                [r for r, _ in entries], monthly_amount, tenure, rows,
+                [r for r, _ in entries], monthly_amount, tenure,
+                non_emi_by_merchant.get((card, merchant_key), []),
                 card, merchant_key, first_month),
         }
         # Recurring same-amount monthly payments categorised as rent or

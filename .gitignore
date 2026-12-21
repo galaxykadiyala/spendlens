@@ -15,3 +15,5 @@ credentials.json
 token.json
 *.token
 data/body_statements.json
+data/reports/
+data/fetch.log

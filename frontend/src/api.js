@@ -8,6 +8,10 @@ export const api = {
   // Optional: older backends may not expose statements yet. Callers must
   // treat a failure here as "not available", not as a page error.
   statements: () => client.get('/api/statements').then((r) => r.data),
+  statementsLatest: () => client.get('/api/statements/latest').then((r) => r.data),
+  generateReport: (month) =>
+    client.post('/api/reports/monthly', null, { params: { month } }).then((r) => r.data),
+  reportUrl: (month) => `/api/reports/monthly?month=${encodeURIComponent(month)}`,
   transactions: (params) => client.get('/api/transactions', { params }).then((r) => r.data),
   categories: () => client.get('/api/categories').then((r) => r.data),
   monthly: () => client.get('/api/monthly').then((r) => r.data),

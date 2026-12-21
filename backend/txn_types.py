@@ -100,6 +100,19 @@ def _matches(patterns, text):
     return any(re.search(p, text, re.IGNORECASE) for p in patterns)
 
 
+def is_payment_like(description):
+    """True when a description reads like a card-bill payment.
+
+    Used as a fallback for rows stored before ``txn_type`` existed (or
+    typed as a generic credit): the payment-status heuristic counts
+    these as bill payments even when the stored type is not
+    ``payment``. Callers should still require the row to be a credit
+    (``is_credit``) so a purchase mentioning "payment" is not counted.
+    """
+    text = re.sub(r"\s+", " ", str(description or "")).strip()
+    return bool(text) and _matches(_PAYMENT_PATTERNS, text)
+
+
 def classify_transaction(description, is_credit=False):
     """Classify one statement row from its description and DR/CR direction.
 

@@ -34,13 +34,16 @@ except Exception:
 
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
-    from backend import db, parser, categorizer, emi
+    from backend import db, parser, categorizer, emi, report
+    from backend.netting import effective_categories as _netting_effective_categories
     from backend.txn_types import (
         aggregate as aggregate_types,
         empty_totals,
@@ -53,6 +56,8 @@ except ImportError:  # running from inside backend/
     import parser
     import categorizer
     import emi
+    import report
+    from netting import effective_categories as _netting_effective_categories
     from txn_types import (
         aggregate as aggregate_types,
         empty_totals,
@@ -115,56 +120,11 @@ def _rounded_totals(totals):
 def _effective_categories(transactions):
     """Map transaction id -> category used for netting.
 
-    A refund matched to its original purchase (same card, normalized
-    merchant and amount, debit within the previous 180 days) nets in the
-    purchase's category. Unmatched refunds keep their own category
-    (usually "Refunds", flagged via ``refund_unmatched`` in aggregates).
-    Returns (category_by_id, matched_refund_ids).
+    Delegates to backend.netting so the API, month-end report and
+    budget progress all net matched refunds identically. Returns
+    (category_by_id, matched_refund_ids).
     """
-    from datetime import datetime
-
-    def _d(value):
-        try:
-            return datetime.strptime(value, "%Y-%m-%d")
-        except (TypeError, ValueError):
-            return None
-
-    category_by_id = {}
-    debits = defaultdict(list)
-    for t in transactions:
-        category_by_id[t.get("id")] = t.get("category") or "Miscellaneous"
-        if normalize_type(t) == "debit":
-            key = (
-                t.get("card"),
-                round(abs(t.get("amount") or 0), 2),
-                categorizer.normalize_merchant(t.get("description") or "").lower(),
-            )
-            debits[key].append(t)
-
-    matched = set()
-    used = set()
-    for t in sorted(transactions, key=lambda x: (x.get("date") or "", x.get("id") or 0)):
-        if normalize_type(t) != "refund":
-            continue
-        key = (
-            t.get("card"),
-            round(abs(t.get("amount") or 0), 2),
-            categorizer.normalize_merchant(t.get("description") or "").lower(),
-        )
-        refund_date = _d(t.get("date"))
-        for debit in debits.get(key, []):
-            if debit.get("id") in used:
-                continue
-            debit_date = _d(debit.get("date"))
-            if refund_date and debit_date and 0 <= (refund_date - debit_date).days <= 180:
-                used.add(debit.get("id"))
-                matched.add(t.get("id"))
-                category_by_id[t.get("id")] = (
-                    debit.get("category") or "Miscellaneous"
-                )
-                break
-    return category_by_id, matched
-
+    return _netting_effective_categories(transactions)
 
 def _group_totals(transactions, key_fn):
     """{key: typed totals} grouping rows by key_fn(txn)."""
@@ -451,8 +411,49 @@ def get_merchants():
 
 @app.get("/api/statements")
 def get_statements(card: str = Query(None)):
-    """Statement records with reconciliation status, newest due date first."""
-    return db.get_statements(card=card)
+    """Statement records, newest due date first.
+
+    Each row carries its reconciliation ``status`` plus the
+    payment-status heuristic fields (``payment_status``:
+    paid/partial/unpaid/unknown, ``amount_paid``,
+    ``amount_remaining``, ``days_until``, ``is_overdue``).
+    """
+    return db.get_statements_with_payment_status(card=card)
+
+
+@app.get("/api/statements/latest")
+def get_latest_statements():
+    """Latest statement per card (total/minimum due, due date, payment
+    status), soonest due date first — the Statements view payload."""
+    return db.get_latest_statement_per_card()
+
+
+@app.get("/api/reports/monthly")
+def get_monthly_report(month: str = Query(None)):
+    """Month-end markdown report (default: last complete month)."""
+    try:
+        resolved = report.validate_month(month or report.previous_month())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return PlainTextResponse(
+        report.build_month_report(resolved),
+        media_type="text/markdown",
+        headers={
+            "Content-Disposition":
+                f"attachment; filename=spendlens-{resolved}.md",
+        },
+    )
+
+
+@app.post("/api/reports/monthly")
+def post_monthly_report(month: str = Query(None)):
+    """Generate the month-end report and write it to data/reports/."""
+    try:
+        resolved = report.validate_month(month or report.previous_month())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    path, markdown = report.write_month_report(resolved)
+    return {"ok": True, "month": resolved, "path": path, "markdown": markdown}
 
 
 @app.get("/api/cards")

@@ -1,4 +1,4 @@
-import { formatRupee } from '../api'
+import { daysUntil, formatRupee, plural } from '../api'
 
 /* Shared control / table classes so every view looks like one product. */
 export const inputClass =
@@ -138,6 +138,54 @@ export function CategoryBadge({ category, color }) {
       style={{ background: `${color}1f`, borderColor: `${color}45`, color }}
     >
       {category}
+    </span>
+  )
+}
+
+/**
+ * Payment-status badge for a statement row (backend heuristic:
+ * paid / partial / unpaid / unknown, plus days_until / is_overdue).
+ * Overdue outranks the raw status except when paid; "unknown" is
+ * shown neutrally — it means no payment has been seen in parsed
+ * statements yet, not that the bill is necessarily unpaid.
+ */
+export function paymentStatusMeta(item) {
+  const status = String(item?.payment_status || 'unknown').toLowerCase()
+  const days = item?.days_until != null ? item.days_until : daysUntil(item?.due_date)
+  if (status === 'paid') {
+    return { label: 'Paid', classes: 'border-green/40 bg-green/10 text-green' }
+  }
+  if (days != null && days < 0) {
+    const base = status === 'partial' ? 'Partially paid · overdue' : 'Overdue'
+    return {
+      label: `${base} by ${plural(-days, 'day')}`,
+      classes: 'border-red/40 bg-red/10 text-red',
+    }
+  }
+  if (status === 'partial') {
+    return { label: 'Partially paid', classes: 'border-accent/40 bg-accent/10 text-accent' }
+  }
+  if (status === 'unpaid') {
+    return { label: 'Unpaid', classes: 'border-red/40 bg-red/10 text-red' }
+  }
+  if (days === 0) return { label: 'Due today', classes: 'border-red/40 bg-red/10 text-red' }
+  if (days === 1) return { label: 'Due tomorrow', classes: 'border-accent/40 bg-accent/10 text-accent' }
+  if (days != null && days <= 7) {
+    return { label: `Due in ${plural(days, 'day')}`, classes: 'border-accent/40 bg-accent/10 text-accent' }
+  }
+  if (days != null) {
+    return { label: `Due in ${plural(days, 'day')}`, classes: 'border-border bg-surface/60 text-muted' }
+  }
+  return { label: 'Status unknown', classes: 'border-border bg-surface/60 text-muted' }
+}
+
+export function PaymentStatusBadge({ item }) {
+  const meta = paymentStatusMeta(item)
+  return (
+    <span
+      className={`inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 font-sora text-xs ${meta.classes}`}
+    >
+      {meta.label}
     </span>
   )
 }

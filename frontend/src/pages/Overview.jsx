@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  api, formatINR, formatMonth, formatRupee, formatDate, daysUntil,
+  api, formatINR, formatMonth, formatRupee, formatDate,
   plural, roundINR, sumRounded,
 } from '../api'
 import StatCard from '../components/StatCard'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, InsightCard,
-  RoundingNote, selectClass, thClass, tdClass, rowClass,
+  PaymentStatusBadge, RoundingNote, selectClass, thClass, tdClass, rowClass,
 } from '../components/Common'
 import { DonutChart, IncomeSpendBar } from '../components/Charts'
 
@@ -59,36 +59,20 @@ function reconciliationCounts(summary, statementsData) {
   return null
 }
 
-function dueStatus(item) {
-  const status = String(item.status || '').toLowerCase()
-  const days = daysUntil(item.due_date)
-  if (/(paid|settled|cleared)/.test(status)) {
-    return { label: 'Paid', classes: 'border-green/40 bg-green/10 text-green' }
-  }
-  if (/(overdue|late|missed)/.test(status) || (days != null && days < 0)) {
-    const label = days != null && days < 0 ? `Overdue by ${plural(-days, 'day')}` : 'Overdue'
-    return { label, classes: 'border-red/40 bg-red/10 text-red' }
-  }
-  if (days === 0) return { label: 'Due today', classes: 'border-red/40 bg-red/10 text-red' }
-  if (days === 1) return { label: 'Due tomorrow', classes: 'border-accent/40 bg-accent/10 text-accent' }
-  if (days != null && days <= 7) {
-    return { label: `Due in ${plural(days, 'day')}`, classes: 'border-accent/40 bg-accent/10 text-accent' }
-  }
-  if (days != null) return { label: `Due in ${plural(days, 'day')}`, classes: 'border-border bg-surface/60 text-muted' }
-  return { label: item.status || 'Due', classes: 'border-border bg-surface/60 text-muted' }
-}
-
 function DueSoon({ items }) {
   const sorted = [...items].sort((a, b) =>
     String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'))
   )
   const totalDue = sumRounded(sorted.map((i) => i.total_due))
+  const totalRemaining = sumRounded(
+    sorted.map((i) => (i.amount_remaining != null ? i.amount_remaining : i.total_due))
+  )
   return (
     <Card
       title="Due Soon"
       subtitle={
         sorted.length
-          ? `${plural(sorted.length, 'payment')} · ${formatRupee(totalDue)} total due`
+          ? `${plural(sorted.length, 'payment')} · ${formatRupee(totalRemaining)} remaining of ${formatRupee(totalDue)} total due`
           : undefined
       }
       className="mt-6"
@@ -99,7 +83,7 @@ function DueSoon({ items }) {
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse">
+          <table className="w-full min-w-[760px] border-collapse">
             <caption className="sr-only">Upcoming statement payments</caption>
             <thead>
               <tr className="border-b border-border">
@@ -108,13 +92,12 @@ function DueSoon({ items }) {
                 <th scope="col" className={`${thClass} text-left`}>Due date</th>
                 <th scope="col" className={`${thClass} text-right`}>Total due</th>
                 <th scope="col" className={`${thClass} text-right`}>Minimum due</th>
+                <th scope="col" className={`${thClass} text-right`}>Remaining</th>
                 <th scope="col" className={`${thClass} text-right`}>Status</th>
               </tr>
             </thead>
             <tbody>
-              {sorted.map((item, i) => {
-                const st = dueStatus(item)
-                return (
+              {sorted.map((item, i) => (
                   <tr key={`${item.card}-${item.statement_month || item.due_date || i}`} className={rowClass}>
                     <td className={`${tdClass} font-sora text-text`}>{item.card || '—'}</td>
                     <td className={`${tdClass} text-muted`}>
@@ -129,16 +112,16 @@ function DueSoon({ items }) {
                     <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
                       {item.minimum_due != null ? formatRupee(item.minimum_due) : '—'}
                     </td>
+                    <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
+                      {item.amount_remaining != null
+                        ? formatRupee(item.amount_remaining)
+                        : '—'}
+                    </td>
                     <td className={`${tdClass} text-right`}>
-                      <span
-                        className={`inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 font-sora text-xs ${st.classes}`}
-                      >
-                        {st.label}
-                      </span>
+                      <PaymentStatusBadge item={item} />
                     </td>
                   </tr>
-                )
-              })}
+              ))}
             </tbody>
             {sorted.length > 1 && (
               <tfoot>
@@ -149,7 +132,11 @@ function DueSoon({ items }) {
                   <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
                     {formatRupee(totalDue)}
                   </td>
-                  <td colSpan={2} />
+                  <td />
+                  <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
+                    {formatRupee(totalRemaining)}
+                  </td>
+                  <td />
                 </tr>
               </tfoot>
             )}

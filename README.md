@@ -184,11 +184,17 @@ python fetch_statements.py --include-year-end  # also fetch HDFC Year-End (see w
 ```
 
 Only monthly **credit-card** statements are fetched: a subject must carry a
-card marker (card name or "credit card"), so bank-account statements (HDFC
+card marker (card name or "credit card" — Standard Chartered's card
+eStatements from Global.E-Statement-IN@sc.com carry an `IN-CC` marker in
+the subject ID instead, which counts), so bank-account statements (HDFC
 Combined Email Statement, ICICI Bank Statement, …), HDFC Year-End summaries
 (unless `--include-year-end`), payment/alert mail, and non-statement
 attachments (Most Important Terms & Conditions / MITC / key facts) are
-excluded. `--dry-run` prints grouped counts per card plus excluded-category
+excluded. Statement emails with no PDF attached (Federal One puts the
+amount in the email body) are captured separately: total/minimum due and
+due date are extracted from the body and recorded to
+`data/body_statements.json` (git-ignored), and `--dry-run` lists them with
+the extracted amount. `--dry-run` prints grouped counts per card plus excluded-category
 counts instead of listing every file. The scan fetches only headers +
 attachment metadata in batches (progress prints as it goes), so `--dry-run`
 never downloads a PDF; a real run downloads one PDF part at a time with

@@ -105,6 +105,9 @@ UNLOCKED_DIR = Path(os.environ.get("STATEMENTS_FOLDER", ROOT / "data" / "stateme
 if not UNLOCKED_DIR.is_absolute():
     UNLOCKED_DIR = ROOT / UNLOCKED_DIR
 MANIFEST_PATH = ROOT / "data" / ".fetch_manifest.json"
+# Body-only statements (e.g. Federal One: no PDF, amount in the email
+# body) are recorded here so they still feed bills tracking.
+BODY_STATEMENTS_PATH = ROOT / "data" / "body_statements.json"
 
 # IMAP socket timeout: without one a stalled connection hangs forever with
 # no output. 60s is generous for a header batch or one PDF part.
@@ -155,12 +158,22 @@ BANKS = {
         "env": "PDF_PASSWORD_AXIS",
     },
     "federal": {
-        "senders": ["federalbank.co.in", "federal.bank.in"],
-        "filename_markers": ["federal"],
+        # "federalbank" as a bare substring covers every Federal domain
+        # variant (federalbank.co.in, mail.federalbank.co.in,
+        # federalbank.com, ...) in both IMAP FROM search and sender
+        # matching; the subject filter still requires a card marker.
+        "senders": ["federalbank", "federal.bank.in"],
+        "filename_markers": ["federal", "fedone"],
         "env": "PDF_PASSWORD_FEDERAL",
     },
     "sc": {
-        "senders": ["sc.com", "standardchartered.com", "sc.bank.in"],
+        # Card eStatements come from Global.E-Statement-IN@sc.com with
+        # subjects like "Your eStatement for Nov is now available
+        # ID:<IN-CC-E-...>" — no "credit card" wording; the IN-CC marker
+        # in the ID is what identifies them as card (not account)
+        # statements. See CARD_SUBJECT_PATTERNS.
+        "senders": ["global.e-statement-in@sc.com", "sc.com",
+                    "standardchartered.com", "sc.bank.in"],
         "filename_markers": ["stanchart", "standardchartered", "scstatement"],
         "env": "PDF_PASSWORD_SC",
     },
@@ -188,7 +201,7 @@ CARDS = [
      ["amex", "privilege"]),
     ("FEDERAL_ONE", "Federal One", "federal", ["federal"]),
     ("STANDARD_CHARTERED", "Standard Chartered", "sc",
-     ["standardchartered", "stanchart", "ultimate"]),
+     ["standardchartered", "stanchart", "ultimate", "incc"]),
 ]
 CARD_BY_SUFFIX = {suffix: (label, bank, markers)
                   for suffix, label, bank, markers in CARDS}
@@ -249,8 +262,16 @@ CARD_SUBJECT_PATTERNS = {
     "icici": r"amazon pay|credit card",
     "indusind": r"credit card",
     "axis": r"credit card|one glance|horizon|amex",
-    "federal": r"credit card",
-    "sc": r"credit card|ultimate",
+    # Federal One is the card name; Signet/Imperio/Celesta are Federal's
+    # other card lines. A bank-account statement subject carries none of
+    # these. (Pattern unverified against a real Federal statement email
+    # until a dry-run surfaces one.)
+    "federal": r"credit card|federal one|one card|signet|imperio|celesta",
+    # SC card eStatements have no "credit card" wording: "Your eStatement
+    # for Nov is now available ID:<IN-CC-E-...>". The IN-CC marker in the
+    # ID is the discriminator — an account eStatement would carry a
+    # different ID pattern and stays excluded.
+    "sc": r"credit card|ultimate|in-cc",
 }
 _CARD_SUBJECT_RES = {bank: re.compile(pat, re.IGNORECASE)
                      for bank, pat in CARD_SUBJECT_PATTERNS.items()}
@@ -434,7 +455,9 @@ def search_statement_messages(conn, banks, since):
         for sender in BANKS[bank]["senders"]:
             # SUBJECT narrows server-side: without it every bank email with
             # an attachment is a "candidate" (2000+ in a real mailbox).
-            for term in ("statement", "e-statement"):
+            # "eStatement" (one word, SC's wording) included explicitly:
+            # Gmail subject tokenisation may not match it via "statement".
+            for term in ("statement", "e-statement", "eStatement"):
                 criteria = (f'(FROM "{sender}" SINCE {since_str} '
                             f'SUBJECT "{term}" HASATTACHMENT)')
                 # HASATTACHMENT is a Gmail IMAP extension; fall back if rejected.
@@ -655,14 +678,14 @@ def fetch_part(conn, uid, section, encoding=""):
     return raw
 
 
-def fetch_password_hint(conn, uid, parts):
-    """Password-format hint from text parts only — never attachments.
+def fetch_text_body(conn, uid, parts):
+    """Text body of a message (text/plain preferred, else stripped HTML).
 
-    Fetches text/plain (preferred) or text/html parts of a message that
-    already passed the subject filter. Called only in real runs.
+    Text parts only — never attachments. Used for the password hint and
+    for body-only statements (no PDF, amount in the body).
     """
-    texts = []
     for wanted in ("text/plain", "text/html"):
+        texts = []
         for part in parts:
             if part["content_type"] != wanted or part["filename"]:
                 continue
@@ -675,8 +698,78 @@ def fetch_password_hint(conn, uid, parts):
                 text = re.sub(r"<[^>]+>", " ", text)
             texts.append(text)
         if texts:
-            break
-    return hint_from_texts(texts)
+            return "\n".join(texts)
+    return ""
+
+
+def fetch_password_hint(conn, uid, parts):
+    """Password-format hint from text parts only — never attachments."""
+    return hint_from_texts([fetch_text_body(conn, uid, parts)])
+
+
+_AMOUNT = r"(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)"
+
+
+def _amount_after(patterns, text):
+    for pat in patterns:
+        m = re.search(pat + r"\s*[:\-]?\s*" + _AMOUNT, text, re.IGNORECASE)
+        if m:
+            try:
+                return float(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+    return None
+
+
+def extract_statement_amounts(text):
+    """Total/minimum due + due date from a statement email body.
+
+    For body-only statements (Federal One sends no PDF; the amount is in
+    the body). Returns dict with float amounts / ISO due date, values
+    None when not parseable. Generic across banks.
+    """
+    flat = re.sub(r"\s+", " ", text or "")
+    total = _amount_after([
+        r"total amount due", r"total due", r"amount payable",
+        r"total outstanding", r"outstanding amount",
+    ], flat)
+    minimum = _amount_after([
+        r"minimum amount due", r"minimum due", r"min\.? amount due",
+    ], flat)
+    due_date = None
+    m = re.search(
+        r"(?:payment )?due date\s*[:\-]?\s*"
+        r"(\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4}|\d{4}-\d{2}-\d{2})",
+        flat, re.IGNORECASE)
+    if m:
+        raw = m.group(1).replace("/", "-").replace(" ", "-")
+        for fmt in ("%d-%m-%Y", "%d-%b-%Y", "%d-%B-%Y", "%Y-%m-%d",
+                    "%d-%m-%y"):
+            try:
+                due_date = datetime.strptime(raw, fmt).date().isoformat()
+                break
+            except ValueError:
+                continue
+    return {"total_due": total, "minimum_due": minimum,
+            "due_date": due_date}
+
+
+def record_body_statement(record):
+    """Append a body-only statement to data/body_statements.json (dedup
+    by Gmail UID). Returns True if newly recorded."""
+    path = BODY_STATEMENTS_PATH
+    existing = []
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text())
+        except (ValueError, OSError):
+            existing = []
+    if any(r.get("uid") == record["uid"] for r in existing):
+        return False
+    existing.append(record)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(existing, indent=2, sort_keys=True))
+    return True
 
 
 def hint_from_texts(texts):
@@ -691,7 +784,8 @@ def _card_label(bank, card):
     return f"{bank.upper()} (card not identified)"
 
 
-def print_fetch_summary(planned, excluded, already, dry_run, per_card_cap=5):
+def print_fetch_summary(planned, excluded, already, dry_run, per_card_cap=5,
+                        body_statements=()):
     """Grouped counts + a few examples per card, never a full dump."""
     from collections import Counter, defaultdict
     verb = "would download" if dry_run else "downloaded"
@@ -707,6 +801,19 @@ def print_fetch_summary(planned, excluded, already, dry_run, per_card_cap=5):
             print(f"    - {item['dest_name']} ({item['size_kb']:.0f} KB)")
         if len(items) > per_card_cap:
             print(f"    … and {len(items) - per_card_cap} more")
+    if body_statements:
+        # No PDF attached; amount lives in the email body (Federal One).
+        verb = "would record" if dry_run else "recorded"
+        print(f"Body-only statements ({verb} to "
+              f"data/body_statements.json): {len(body_statements)}")
+        for rec in sorted(body_statements,
+                          key=lambda r: (r["bank"], r["date"])):
+            amount = (f"₹{rec['total_due']:,.2f}"
+                      if rec.get("total_due") is not None
+                      else "amount not parseable")
+            due = f", due {rec['due_date']}" if rec.get("due_date") else ""
+            print(f"  {_card_label(rec['bank'], rec.get('card'))} "
+                  f"{rec['date']}: {amount}{due} — {rec['subject']}")
     if excluded:
         print("Excluded:")
         for reason, count in Counter(excluded).most_common():
@@ -749,6 +856,7 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
             progress(f"  {already} already fetched, skipping")
         scanned = scan_candidates(conn, [uid for uid, _ in todo],
                                   progress=progress) if todo else {}
+        kept_messages = {}  # uid -> info, for body-only detection
         for uid, bank_hint in todo:
             entry = scanned.get(uid)
             if not entry or entry["headers"] is None:
@@ -765,6 +873,11 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
                 stamp = msg_date.strftime("%Y-%m-%d")
             except Exception:
                 stamp = date.today().isoformat()
+            kept_messages[uid] = {
+                "bank": bank, "subject": subject, "stamp": stamp,
+                "parts": entry["parts"],
+                "card": detect_card(subject, bank),
+            }
             for part in entry["parts"]:
                 filename = safe_filename(part["filename"]) \
                     if part["filename"] else ""
@@ -789,9 +902,37 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
                     "prefix": prefix, "stamp": stamp, "filename": filename,
                     "size_kb": approx / 1024,
                 })
-        print_fetch_summary(planned, excluded, already, dry_run)
+        # Body-only statements: kept subject but no statement PDF (e.g.
+        # Federal One — amount is in the email body). Fetch the text
+        # body (small, never attachments) and extract amounts; dry-run
+        # lists them with the amount, a real run records them to
+        # data/body_statements.json + manifest so re-runs skip them.
+        planned_uids = {item["uid"] for item in planned}
+        body_statements = []
+        for uid, info in kept_messages.items():
+            if uid in planned_uids:
+                continue
+            amounts = extract_statement_amounts(
+                fetch_text_body(conn, uid, info["parts"]))
+            body_statements.append({
+                "uid": uid, "bank": info["bank"], "card": info["card"],
+                "subject": info["subject"], "date": info["stamp"],
+                **amounts,
+            })
+        print_fetch_summary(planned, excluded, already, dry_run,
+                            body_statements=body_statements)
         if dry_run:
             return len(planned)
+        for rec in body_statements:
+            record_body_statement(rec)
+            manifest["messages"].setdefault(rec["uid"], {
+                "bank": rec["bank"], "subject": rec["subject"],
+                "files": [], "body_statement": True,
+                "total_due": rec["total_due"],
+                "minimum_due": rec["minimum_due"],
+                "due_date": rec["due_date"],
+            })
+            save_manifest(manifest)
         downloaded, hints = 0, {}
         for i, item in enumerate(planned, 1):
             progress(f"  downloading {i}/{len(planned)} {item['dest_name']} "

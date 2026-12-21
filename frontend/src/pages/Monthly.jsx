@@ -1,19 +1,33 @@
-import { useEffect, useMemo, useState } from 'react'
-import { api, formatINR, colorFor, formatMonth } from '../api'
-import { Card, PageHeader, Loading, EmptyState } from '../components/Common'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  api, formatRupee, colorFor, formatMonth, formatMonthShort, plural, roundINR, sumRounded,
+} from '../api'
+import {
+  Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
+  selectClass, thClass, tdClass, rowClass,
+} from '../components/Common'
 import { StackedAreaChart } from '../components/Charts'
 
 export default function Monthly() {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [startMonth, setStartMonth] = useState('')
   const [endMonth, setEndMonth] = useState('')
   const [selectedMonth, setSelectedMonth] = useState(null)
   const [monthTxns, setMonthTxns] = useState([])
+  const [txnsLoading, setTxnsLoading] = useState(false)
 
-  useEffect(() => {
-    api.monthly().then(setRows).finally(() => setLoading(false))
+  const load = useCallback(() => {
+    setLoading(true)
+    setError('')
+    api.monthly()
+      .then(setRows)
+      .catch(() => setError('Monthly data could not be fetched. Check that the backend is running, then try again.'))
+      .finally(() => setLoading(false))
   }, [])
+
+  useEffect(load, [load])
 
   const { months, categories } = useMemo(() => {
     const mset = new Set()
@@ -38,75 +52,132 @@ export default function Monthly() {
     const byMonth = {}
     rows.forEach((r) => {
       if (!inRange(r.month)) return
-      byMonth[r.month] = byMonth[r.month] || { month: r.month, __total: 0 }
-      byMonth[r.month][r.category] = (byMonth[r.month][r.category] || 0) + r.total
-      byMonth[r.month].__total += r.total
+      byMonth[r.month] = byMonth[r.month] || { month: r.month }
+      byMonth[r.month][r.category] = (byMonth[r.month][r.category] || 0) + (Number(r.total) || 0)
     })
-    return Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month))
-  }, [rows, startMonth, endMonth])
+    // Round each stacked segment first; the total line is the sum of the
+    // rounded segments, so line, tooltip and stack always agree.
+    return Object.values(byMonth)
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .map((row) => {
+        const out = { month: row.month, __total: 0 }
+        for (const cat of categories) {
+          if (row[cat] != null) {
+            out[cat] = roundINR(row[cat])
+            out.__total += out[cat]
+          }
+        }
+        return out
+      })
+  }, [rows, startMonth, endMonth, categories])
+
+  const rangeTotal = sumRounded(chartData.map((d) => d.__total))
+  const txnTotal = sumRounded(monthTxns.map((t) => t.amount))
 
   const loadMonth = (month) => {
     setSelectedMonth(month)
-    api.transactions({ month, per_page: 500, sort: 'amount', dir: 'DESC' }).then((d) =>
-      setMonthTxns(d.transactions)
-    )
+    setTxnsLoading(true)
+    api.transactions({ month, per_page: 500, sort: 'amount', dir: 'DESC' })
+      .then((d) => setMonthTxns(d.transactions))
+      .catch(() => setMonthTxns([]))
+      .finally(() => setTxnsLoading(false))
   }
 
-  if (loading) return <Loading />
+  if (loading) return (<><PageHeader title="Monthly Trends" /><Loading /></>)
+  if (error) return (<><PageHeader title="Monthly Trends" /><ErrorState message={error} onRetry={load} /></>)
   if (!rows.length) return (<><PageHeader title="Monthly Trends" /><EmptyState /></>)
 
   return (
     <>
-      <PageHeader title="Monthly Trends" subtitle="Click a month on the chart to expand its transactions">
-        <label className="font-data text-xs text-muted">From</label>
+      <PageHeader
+        title="Monthly Trends"
+        subtitle={`${plural(chartData.length, 'month')} · ${formatRupee(rangeTotal)} total · click a month to expand it`}
+      >
+        <label htmlFor="monthly-from" className="font-data text-xs text-muted">From</label>
         <select
+          id="monthly-from"
           value={startMonth}
           onChange={(e) => setStartMonth(e.target.value)}
-          className="rounded-md border border-border bg-bg px-2 py-1 font-data text-xs text-text"
+          className={selectClass}
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
-        <label className="font-data text-xs text-muted">To</label>
+        <label htmlFor="monthly-to" className="font-data text-xs text-muted">To</label>
         <select
+          id="monthly-to"
           value={endMonth}
           onChange={(e) => setEndMonth(e.target.value)}
-          className="rounded-md border border-border bg-bg px-2 py-1 font-data text-xs text-text"
+          className={selectClass}
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
       </PageHeader>
 
-      <Card title="Spend by Category">
-        <StackedAreaChart data={chartData} categories={categories} onMonthClick={loadMonth} xTickFormatter={formatMonth} />
+      <Card
+        title="Spend by Category"
+        subtitle="Stacked areas are categories; the amber line is each month’s total. Every month in range is labelled."
+      >
+        <StackedAreaChart
+          data={chartData}
+          categories={categories}
+          onMonthClick={loadMonth}
+          xTickFormatter={formatMonthShort}
+        />
+        <RoundingNote className="mt-2" />
       </Card>
 
       {selectedMonth && (
-        <Card title={`Transactions — ${formatMonth(selectedMonth)}`} className="mt-6">
-          {monthTxns.length === 0 ? (
+        <Card
+          title={`Transactions — ${formatMonth(selectedMonth)}`}
+          subtitle={
+            txnsLoading
+              ? 'Loading…'
+              : `${plural(monthTxns.length, 'transaction')} · ${formatRupee(txnTotal)}`
+          }
+          className="mt-6"
+        >
+          {txnsLoading ? (
+            <p role="status" className="font-data text-sm text-muted">Loading transactions…</p>
+          ) : monthTxns.length === 0 ? (
             <p className="font-data text-sm text-muted">No transactions for this month.</p>
           ) : (
-            <div className="max-h-96 overflow-y-auto">
-              <table className="w-full border-collapse">
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full min-w-[620px] border-collapse">
+                <caption className="sr-only">
+                  Transactions in {formatMonth(selectedMonth)}
+                </caption>
                 <thead>
-                  <tr className="sticky top-0 border-b border-border bg-card">
-                    <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">Date</th>
-                    <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">Description</th>
-                    <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">Category</th>
-                    <th className="px-3 py-2 text-right text-xs uppercase tracking-wider text-muted">Amount</th>
+                  <tr className="sticky top-0 z-10 border-b border-border bg-card">
+                    <th scope="col" className={`${thClass} text-left`}>Date</th>
+                    <th scope="col" className={`${thClass} text-left`}>Description</th>
+                    <th scope="col" className={`${thClass} text-left`}>Category</th>
+                    <th scope="col" className={`${thClass} text-right`}>Amount</th>
                   </tr>
                 </thead>
                 <tbody>
                   {monthTxns.map((t) => (
-                    <tr key={t.id} className="border-b border-border/50">
-                      <td className="px-3 py-2 text-left text-sm text-muted">{t.date}</td>
-                      <td className="px-3 py-2 text-left font-sora text-sm text-text">{t.description}</td>
-                      <td className="px-3 py-2 text-left text-sm">
+                    <tr key={t.id} className={rowClass}>
+                      <td className={`${tdClass} whitespace-nowrap text-muted`}>{t.date}</td>
+                      <td className={`${tdClass} font-sora text-text`}>{t.description}</td>
+                      <td className={`${tdClass}`}>
                         <span style={{ color: colorFor(t.category) }}>{t.category}</span>
                       </td>
-                      <td className="px-3 py-2 text-right text-sm text-text">₹{formatINR(t.amount)}</td>
+                      <td className={`${tdClass} whitespace-nowrap text-right text-text`}>
+                        {formatRupee(t.amount)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t border-border">
+                    <td colSpan={3} className={`${tdClass} font-sora text-muted`}>
+                      Total ({plural(monthTxns.length, 'transaction')})
+                    </td>
+                    <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
+                      {formatRupee(txnTotal)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}

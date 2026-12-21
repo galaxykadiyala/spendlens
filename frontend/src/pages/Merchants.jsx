@@ -1,48 +1,79 @@
-import { useEffect, useState } from 'react'
-import { api, formatINR, colorFor } from '../api'
-import { Card, PageHeader, Loading, EmptyState, CategoryBadge } from '../components/Common'
+import { useCallback, useEffect, useState } from 'react'
+import { api, formatRupee, formatCount, colorFor, plural, sumRounded } from '../api'
+import {
+  Card, PageHeader, Loading, EmptyState, ErrorState, CategoryBadge,
+  thClass, tdClass, rowClass,
+} from '../components/Common'
 
 export default function Merchants() {
   const [merchants, setMerchants] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  useEffect(() => {
-    api.merchants().then(setMerchants).finally(() => setLoading(false))
+  const load = useCallback(() => {
+    setLoading(true)
+    setError('')
+    api.merchants()
+      .then(setMerchants)
+      .catch(() => setError('Merchant data could not be fetched. Check that the backend is running, then try again.'))
+      .finally(() => setLoading(false))
   }, [])
 
-  if (loading) return <Loading />
-  if (!merchants.length) return (<><PageHeader title="Merchants" /><EmptyState /></>)
+  useEffect(load, [load])
+
+  if (loading) return (<><PageHeader title="Top Merchants" /><Loading /></>)
+  if (error) return (<><PageHeader title="Top Merchants" /><ErrorState message={error} onRetry={load} /></>)
+  if (!merchants.length) return (<><PageHeader title="Top Merchants" /><EmptyState /></>)
+
+  const listedTotal = sumRounded(merchants.map((m) => m.total))
 
   return (
     <>
-      <PageHeader title="Top Merchants" subtitle="Top 20 by total spend" />
+      <PageHeader
+        title="Top Merchants"
+        subtitle={`Top ${plural(merchants.length, 'merchant')} by total spend · ${formatRupee(listedTotal)} combined`}
+      />
       <Card>
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse">
+          <table className="w-full min-w-[680px] border-collapse">
+            <caption className="sr-only">Merchants ranked by total spend</caption>
             <thead>
               <tr className="border-b border-border">
-                <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">#</th>
-                <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">Merchant</th>
-                <th className="px-3 py-2 text-left text-xs uppercase tracking-wider text-muted">Category</th>
-                <th className="px-3 py-2 text-right text-xs uppercase tracking-wider text-muted">Total ₹</th>
-                <th className="px-3 py-2 text-right text-xs uppercase tracking-wider text-muted">Txns</th>
-                <th className="px-3 py-2 text-right text-xs uppercase tracking-wider text-muted">Last Seen</th>
+                <th scope="col" className={`${thClass} text-left`}>#</th>
+                <th scope="col" className={`${thClass} text-left`}>Merchant</th>
+                <th scope="col" className={`${thClass} text-left`}>Category</th>
+                <th scope="col" className={`${thClass} text-right`}>Total</th>
+                <th scope="col" className={`${thClass} text-right`}>Txns</th>
+                <th scope="col" className={`${thClass} text-right`}>Last Seen</th>
               </tr>
             </thead>
             <tbody>
               {merchants.map((m, i) => (
-                <tr key={m.merchant} className="border-b border-border/50 hover:bg-bg/40">
-                  <td className="px-3 py-2 text-left text-sm text-muted">{i + 1}</td>
-                  <td className="px-3 py-2 text-left font-sora text-sm text-text">{m.merchant}</td>
-                  <td className="px-3 py-2 text-left text-sm">
+                <tr key={m.merchant} className={rowClass}>
+                  <td className={`${tdClass} text-faint`}>{i + 1}</td>
+                  <td className={`${tdClass} font-sora text-text`}>{m.merchant}</td>
+                  <td className={`${tdClass}`}>
                     <CategoryBadge category={m.category} color={colorFor(m.category)} />
                   </td>
-                  <td className="px-3 py-2 text-right text-sm text-text">₹{formatINR(m.total)}</td>
-                  <td className="px-3 py-2 text-right text-sm text-muted">{m.count}</td>
-                  <td className="px-3 py-2 text-right text-sm text-muted">{m.last_seen}</td>
+                  <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
+                    {formatRupee(m.total)}
+                  </td>
+                  <td className={`${tdClass} text-right text-muted`}>{formatCount(m.count)}</td>
+                  <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>{m.last_seen}</td>
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="border-t border-border">
+                <td colSpan={3} className={`${tdClass} font-sora text-muted`}>
+                  Combined ({plural(merchants.length, 'merchant')})
+                </td>
+                <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
+                  {formatRupee(listedTotal)}
+                </td>
+                <td colSpan={2} />
+              </tr>
+            </tfoot>
           </table>
         </div>
       </Card>

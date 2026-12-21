@@ -1,68 +1,141 @@
+import { formatRupee } from '../api'
+
+/* Shared control / table classes so every view looks like one product. */
+export const inputClass =
+  'rounded-lg border border-border bg-bg/70 px-3 py-2 font-data text-sm text-text placeholder:text-faint transition-colors hover:border-faint/60 focus:border-accent/60'
+export const selectClass =
+  'rounded-lg border border-border bg-bg/70 px-2.5 py-1.5 font-data text-xs text-text transition-colors hover:border-faint/60 focus:border-accent/60'
+export const btnClass =
+  'inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:border-faint/60 hover:text-text disabled:cursor-not-allowed disabled:opacity-40'
+export const thClass = 'px-3 py-2.5 text-[11px] font-medium uppercase tracking-[0.08em] text-faint'
+export const tdClass = 'px-3 py-2.5 text-sm'
+export const rowClass = 'border-b border-border/50 transition-colors last:border-0 hover:bg-white/[0.025]'
+
 export function PageHeader({ title, subtitle, children }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 className="font-sora text-2xl font-700 tracking-tight text-text">{title}</h1>
-        {subtitle && <p className="mt-1 font-data text-sm text-muted">{subtitle}</p>}
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+      <div className="min-w-0">
+        <h1 className="font-sora text-2xl font-bold tracking-tight text-text sm:text-[28px] sm:leading-9">
+          {title}
+        </h1>
+        {subtitle && <p className="mt-1 font-data text-[13px] text-muted">{subtitle}</p>}
       </div>
-      {children && <div className="flex items-center gap-2">{children}</div>}
+      {children && (
+        <div className="flex flex-wrap items-center gap-2">{children}</div>
+      )}
     </div>
   )
 }
 
-export function Card({ title, children, className = '' }) {
+export function Card({ title, subtitle, action, children, className = '' }) {
   return (
-    <div className={`rounded-xl border border-border bg-card p-5 shadow-card ${className}`}>
-      {title && (
-        <h2 className="mb-4 font-sora text-sm font-600 uppercase tracking-wider text-muted">
-          {title}
-        </h2>
+    <section className={`surface rounded-2xl border border-border/80 p-4 sm:p-5 ${className}`}>
+      {(title || action) && (
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            {title && (
+              <h2 className="font-sora text-[13px] font-semibold uppercase tracking-[0.09em] text-muted">
+                {title}
+              </h2>
+            )}
+            {subtitle && <p className="mt-1 font-data text-xs text-faint">{subtitle}</p>}
+          </div>
+          {action}
+        </div>
       )}
       {children}
+    </section>
+  )
+}
+
+export function Loading({ label = 'Loading…' }) {
+  return (
+    <div role="status" aria-live="polite" className="py-10">
+      <span className="sr-only">{label}</span>
+      <div aria-hidden="true" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {[0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="surface h-28 animate-pulse rounded-2xl border border-border/80 p-5"
+            style={{ animationDelay: `${i * 120}ms` }}
+          >
+            <div className="h-3 w-24 rounded bg-white/10" />
+            <div className="mt-4 h-7 w-36 rounded bg-white/10" />
+            <div className="mt-3 h-3 w-28 rounded bg-white/[0.07]" />
+          </div>
+        ))}
+      </div>
+      <div aria-hidden="true" className="surface mt-4 h-64 animate-pulse rounded-2xl border border-border/80" />
     </div>
   )
 }
 
-export function Loading() {
+export function EmptyState({ message = 'No data yet. Parse some statements first.', title }) {
   return (
-    <div className="flex h-64 items-center justify-center font-data text-sm text-muted">
-      Loading…
+    <div className="surface flex min-h-56 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border px-6 py-12 text-center">
+      <span aria-hidden="true" className="text-3xl">📭</span>
+      {title && <p className="font-sora text-base font-semibold text-text">{title}</p>}
+      <p className="max-w-md font-data text-sm leading-relaxed text-muted">{message}</p>
     </div>
   )
 }
 
-export function EmptyState({ message = 'No data yet. Parse some statements first.' }) {
+export function ErrorState({ message = 'Something went wrong while loading this view.', onRetry }) {
   return (
-    <div className="flex h-64 flex-col items-center justify-center gap-2 text-center">
-      <span className="text-3xl">📭</span>
-      <p className="font-data text-sm text-muted">{message}</p>
+    <div
+      role="alert"
+      className="flex min-h-56 flex-col items-center justify-center gap-3 rounded-2xl border border-red/40 bg-red/[0.06] px-6 py-12 text-center"
+    >
+      <span aria-hidden="true" className="text-3xl">⚠️</span>
+      <p className="max-w-md font-sora text-base font-semibold text-text">Couldn’t load this view</p>
+      <p className="max-w-md font-data text-sm leading-relaxed text-muted">{message}</p>
+      {onRetry && (
+        <button type="button" onClick={onRetry} className={btnClass}>
+          Try again
+        </button>
+      )}
     </div>
+  )
+}
+
+/** Small footnote explaining the rounding rule where totals are shown. */
+export function RoundingNote({ className = '' }) {
+  return (
+    <p className={`font-data text-[11px] leading-relaxed text-faint ${className}`}>
+      Amounts are rounded to the nearest rupee; totals are the sum of the rounded figures shown.
+    </p>
   )
 }
 
 export function InsightCard({ insight }) {
-  const border = {
-    red: 'border-red/60',
-    amber: 'border-accent/60',
-    green: 'border-green/60',
-  }[insight.level] || 'border-border'
+  const styles = {
+    red: 'border-l-red',
+    amber: 'border-l-accent',
+    green: 'border-l-green',
+  }
+  const dot = { red: 'bg-red', amber: 'bg-accent', green: 'bg-green' }[insight.level] || 'bg-faint'
   return (
-    <div className={`rounded-xl border-l-4 ${border} border border-border bg-card p-5 shadow-card`}>
-      <p className="font-sora text-sm text-text">{insight.message}</p>
+    <article
+      className={`surface rounded-2xl border border-border/80 border-l-4 p-5 ${styles[insight.level] || 'border-l-border'}`}
+    >
+      <div className="flex items-start gap-2.5">
+        <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot}`} />
+        <p className="font-sora text-sm leading-relaxed text-text">{insight.message}</p>
+      </div>
       {insight.amount != null && (
-        <p className="mt-2 font-data text-2xl font-500 text-text">
-          ₹{Number(insight.amount).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+        <p className="mt-3 font-data text-2xl font-medium tracking-tight text-text">
+          {formatRupee(insight.amount)}
         </p>
       )}
-    </div>
+    </article>
   )
 }
 
 export function CategoryBadge({ category, color }) {
   return (
     <span
-      className="inline-flex items-center rounded-full px-2 py-0.5 font-sora text-xs"
-      style={{ background: `${color}22`, color }}
+      className="inline-flex max-w-full items-center truncate rounded-full border px-2 py-0.5 font-sora text-xs"
+      style={{ background: `${color}1f`, borderColor: `${color}45`, color }}
     >
       {category}
     </span>

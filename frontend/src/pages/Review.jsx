@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, formatINR, CATEGORIES } from '../api'
-import { PageHeader, Loading } from '../components/Common'
+import { api, formatRupee, CATEGORIES, plural } from '../api'
+import { PageHeader, Loading, ErrorState, inputClass, btnClass } from '../components/Common'
 
 export default function Review() {
   const [queue, setQueue] = useState([])
@@ -16,9 +16,11 @@ export default function Review() {
   const [touched, setTouched] = useState(new Set())
   // Minimum amount filter (0 = no filter).
   const [minAmount, setMinAmount] = useState(0)
+  const [error, setError] = useState('')
 
   const load = () => {
     setLoading(true)
+    setError('')
     api
       .reviewQueue()
       .then((d) => {
@@ -44,6 +46,9 @@ export default function Review() {
         setLeaving({})
         setTouched(new Set())
       })
+      .catch(() =>
+        setError('The review queue could not be fetched. Check that the backend is running, then try again.')
+      )
       .finally(() => setLoading(false))
   }
 
@@ -111,7 +116,15 @@ export default function Review() {
     }
   }
 
-  if (loading) return <Loading />
+  if (loading) return (<><PageHeader title="Review Queue" /><Loading /></>)
+  if (error) {
+    return (
+      <>
+        <PageHeader title="Review Queue" />
+        <ErrorState message={error} onRetry={load} />
+      </>
+    )
+  }
 
   // Empty / all-done state (only when nothing is left to review at all).
   if (total === 0 || pending.length === 0) {
@@ -120,7 +133,7 @@ export default function Review() {
         <div className="flex h-24 w-24 items-center justify-center rounded-full bg-green/15 text-5xl">
           ✅
         </div>
-        <h2 className="font-sora text-2xl font-700 text-green">All transactions categorized</h2>
+        <h2 className="font-sora text-2xl font-bold text-green">All transactions categorized</h2>
         <p className="font-data text-sm text-muted">Nothing in the review queue. Nice work.</p>
       </div>
     )
@@ -128,7 +141,10 @@ export default function Review() {
 
   return (
     <div className="pb-28">
-      <PageHeader title={`Review Queue — ${visible.length} transactions need categorization`} />
+      <PageHeader
+        title="Review Queue"
+        subtitle={`${plural(visible.length, 'transaction')} need${visible.length === 1 ? 's' : ''} categorization`}
+      />
 
       {/* Progress bar */}
       <div className="mb-6">
@@ -138,7 +154,14 @@ export default function Review() {
           </span>
           <span>{pct}%</span>
         </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-border">
+        <div
+          role="progressbar"
+          aria-label="Review progress"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-2 w-full overflow-hidden rounded-full bg-border"
+        >
           <div
             className="h-full rounded-full bg-green transition-all duration-300"
             style={{ width: `${pct}%` }}
@@ -147,19 +170,24 @@ export default function Review() {
       </div>
 
       {/* Amount filter */}
-      <div className="mb-4">
+      <div className="mb-4 flex items-center gap-3">
+        <label htmlFor="review-min-amount" className="font-data text-xs text-muted">
+          Minimum amount
+        </label>
         <input
+          id="review-min-amount"
           type="number"
+          min={0}
           placeholder="Min ₹ amount"
           value={minAmount || ''}
           onChange={(e) => setMinAmount(Number(e.target.value) || 0)}
-          className="w-44 rounded-md border border-border bg-bg px-3 py-2 font-data text-sm text-text placeholder:text-muted"
+          className={`${inputClass} w-44`}
         />
       </div>
 
       {visible.length === 0 && (
         <p className="mb-4 font-data text-sm text-muted">
-          No transactions ≥ ₹{formatINR(minAmount)} — lower the minimum to see more.
+          No transactions ≥ {formatRupee(minAmount)} — lower the minimum to see more.
         </p>
       )}
 
@@ -169,13 +197,13 @@ export default function Review() {
           return (
             <div
               key={t.id}
-              className={`rounded-xl border border-border bg-card p-4 shadow-card transition-all duration-300 ${
+              className={`surface rounded-2xl border border-border/80 p-4 transition-all duration-300 sm:p-5 ${
                 isLeaving ? 'translate-x-8 opacity-0' : 'translate-x-0 opacity-100'
               }`}
             >
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <div className="font-sora text-base font-600 text-text">{t.description}</div>
+                  <div className="font-sora text-base font-semibold text-text">{t.description}</div>
                   <div className="mt-0.5 font-data text-xs text-muted">
                     {t.date} · {t.card}
                     {t.suggested_category ? (
@@ -183,16 +211,17 @@ export default function Review() {
                     ) : null}
                   </div>
                 </div>
-                <div className="whitespace-nowrap font-data text-lg font-500 text-accent">
-                  ₹{formatINR(t.amount)}
+                <div className="whitespace-nowrap font-data text-lg font-medium text-accent">
+                  {formatRupee(t.amount)}
                 </div>
               </div>
 
-              <div className="mt-3 flex items-center gap-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2 sm:gap-3">
                 <select
                   value={choices[t.id] || ''}
                   onChange={(e) => setChoice(t.id, e.target.value)}
-                  className="flex-1 rounded-md border border-border bg-bg px-3 py-2 font-sora text-sm text-text"
+                  aria-label={`Category for ${t.description}`}
+                  className={`${inputClass} min-w-44 flex-1 font-sora`}
                 >
                   <option value="">-- Select --</option>
                   {CATEGORIES.map((c) => (
@@ -202,16 +231,14 @@ export default function Review() {
                   ))}
                 </select>
                 <button
+                  type="button"
                   onClick={() => confirmOne(t.id)}
                   disabled={!choices[t.id]}
-                  className="rounded-md border border-green/50 bg-green/10 px-4 py-2 font-sora text-sm text-green hover:bg-green/20 disabled:opacity-40"
+                  className="rounded-lg border border-green/50 bg-green/10 px-4 py-2 font-sora text-sm text-green transition-colors hover:bg-green/20 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   ✓ Confirm
                 </button>
-                <button
-                  onClick={() => animateOut([t.id])}
-                  className="rounded-md border border-border bg-card px-4 py-2 font-sora text-sm text-muted hover:text-text"
-                >
+                <button type="button" onClick={() => animateOut([t.id])} className={`${btnClass} px-4 py-2`}>
                   Skip
                 </button>
               </div>
@@ -222,14 +249,15 @@ export default function Review() {
 
       {/* Sticky save — only persists rows you actually reviewed. */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-bg/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <span className="font-data text-sm text-muted">
-            {pending.length} pending · {touched.size} reviewed
+            {plural(pending.length, 'transaction')} pending · {touched.size} reviewed
           </span>
           <button
+            type="button"
             onClick={saveReviewed}
             disabled={saving || touched.size === 0}
-            className="rounded-md border border-accent/50 bg-accent/15 px-6 py-2 font-sora text-sm font-600 text-accent hover:bg-accent/25 disabled:opacity-40"
+            className="rounded-lg border border-accent/50 bg-accent/15 px-6 py-2 font-sora text-sm font-semibold text-accent transition-colors hover:bg-accent/25 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {saving ? 'Saving…' : `Save Reviewed (${touched.size})`}
           </button>

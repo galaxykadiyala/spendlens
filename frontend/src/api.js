@@ -5,6 +5,9 @@ const client = axios.create({ baseURL: '/' })
 
 export const api = {
   summary: () => client.get('/api/summary').then((r) => r.data),
+  // Optional: older backends may not expose statements yet. Callers must
+  // treat a failure here as "not available", not as a page error.
+  statements: () => client.get('/api/statements').then((r) => r.data),
   transactions: (params) => client.get('/api/transactions', { params }).then((r) => r.data),
   categories: () => client.get('/api/categories').then((r) => r.data),
   monthly: () => client.get('/api/monthly').then((r) => r.data),
@@ -46,7 +49,7 @@ export const CATEGORY_COLORS = {
   Rent: '#e879f9',
   Jewellery: '#eab308',
   'Fees & Charges': '#f87171',
-  Miscellaneous: '#64748b',
+  Miscellaneous: '#94a3b8',
 }
 
 // Full category list (mirrors backend categorizer rules) for inline editing.
@@ -66,20 +69,123 @@ export function colorFor(category, i = 0) {
   return CATEGORY_COLORS[category] || PALETTE[i % PALETTE.length]
 }
 
+/* ------------------------------------------------------------------ */
+/* Shared formatting.                                                  */
+/*                                                                     */
+/* Rounding rule for the whole UI: every rupee figure is shown        */
+/* rounded to the nearest rupee, and any headline total is the sum    */
+/* of the already-rounded figures shown beneath it. That way a total  */
+/* always reconciles exactly with the rows a reader can add up.       */
+/* ------------------------------------------------------------------ */
+
+/** Round to the nearest rupee (the unit every figure is displayed in). */
+export function roundINR(n) {
+  const num = Number(n)
+  return Number.isFinite(num) ? Math.round(num) : 0
+}
+
+/** Sum of the rounded values — use for any total displayed above its rows. */
+export function sumRounded(values) {
+  return (values || []).reduce((acc, v) => acc + roundINR(v), 0)
+}
+
+/** Indian digit grouping, e.g. 1234567 -> "12,34,567". No currency sign. */
 export function formatINR(n, withDecimals = false) {
-  const num = Number(n || 0)
-  return num.toLocaleString('en-IN', {
+  const num = Number(n)
+  const safe = Number.isFinite(num) ? num : 0
+  const value = withDecimals ? safe : roundINR(safe)
+  return value.toLocaleString('en-IN', {
     maximumFractionDigits: withDecimals ? 2 : 0,
     minimumFractionDigits: withDecimals ? 2 : 0,
   })
 }
 
-// Display helper: "2024-04" → "Apr 2024". DISPLAY ONLY — never send to the API.
+/** "₹12,34,567" (sign before the symbol for negatives: "-₹500"). */
+export function formatRupee(n, withDecimals = false) {
+  const rounded = withDecimals ? Number(n) || 0 : roundINR(n)
+  return rounded < 0
+    ? `-₹${formatINR(Math.abs(rounded), withDecimals)}`
+    : `₹${formatINR(rounded, withDecimals)}`
+}
+
+/** Compact axis labels: ₹950, ₹12k, ₹1.2L, ₹3.4Cr. */
+export function formatCompactINR(n) {
+  const num = Number(n) || 0
+  const abs = Math.abs(num)
+  const trim = (v) => String(Math.round(v * 10) / 10).replace(/\.0$/, '')
+  if (abs >= 1e7) return `₹${trim(num / 1e7)}Cr`
+  if (abs >= 1e5) return `₹${trim(num / 1e5)}L`
+  if (abs >= 1e3) return `₹${trim(num / 1e3)}k`
+  return `₹${formatINR(num)}`
+}
+
+/** Plain count with Indian grouping, e.g. points or transactions. */
+export function formatCount(n) {
+  return formatINR(n)
+}
+
+/** "1 card", "2 cards", "1 category", "3 categories", "1 statement month". */
+export function plural(count, singular, pluralForm) {
+  const n = Number(count) || 0
+  const word =
+    n === 1
+      ? singular
+      : pluralForm ||
+        (/(s|x|z|ch|sh)$/i.test(singular)
+          ? `${singular}es`
+          : /[^aeiou]y$/i.test(singular)
+            ? `${singular.slice(0, -1)}ies`
+            : `${singular}s`)
+  return `${formatCount(n)} ${word}`
+}
+
+/** Percentage with one decimal, trailing ".0" dropped: "12%", "12.5%". */
+export function formatPct(n) {
+  const num = Number(n)
+  if (!Number.isFinite(num)) return '—'
+  return `${String(Math.round(num * 10) / 10).replace(/\.0$/, '')}%`
+}
+
+// Display helpers. DISPLAY ONLY — never send the result back to the API.
+
+/** "2024-04" -> "Apr 2024" */
 export function formatMonth(yyyymm) {
-  if (!yyyymm) return ''
-  const [year, month] = yyyymm.split('-')
-  return new Date(year, parseInt(month) - 1).toLocaleString('en-IN', {
+  if (!yyyymm || typeof yyyymm !== 'string') return ''
+  const [year, month] = yyyymm.split('-').map(Number)
+  if (!year || !month) return yyyymm
+  return new Date(year, month - 1).toLocaleString('en-IN', {
     month: 'short',
     year: 'numeric',
   })
+}
+
+/** "2024-04" -> "Apr ’24" (chart axes, where every month must fit). */
+export function formatMonthShort(yyyymm) {
+  if (!yyyymm || typeof yyyymm !== 'string') return ''
+  const [year, month] = yyyymm.split('-').map(Number)
+  if (!year || !month) return yyyymm
+  const name = new Date(year, month - 1).toLocaleString('en-IN', { month: 'short' })
+  return `${name} ’${String(year).slice(-2)}`
+}
+
+/** "2026-12-21" (or an ISO datetime) -> "21 Dec 2026". */
+export function formatDate(value) {
+  if (!value) return ''
+  const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return String(value)
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+}
+
+/** Whole days from today until a YYYY-MM-DD date (negative = past). */
+export function daysUntil(value) {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return null
+  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return Math.round((target - today) / 86400000)
 }

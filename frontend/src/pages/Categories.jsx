@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import { api, formatINR, formatMonth } from '../api'
-import { Card, PageHeader, Loading, EmptyState } from '../components/Common'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { api, formatRupee, formatPct, formatMonth, plural, roundINR, sumRounded } from '../api'
+import {
+  Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
+  thClass, tdClass, rowClass,
+} from '../components/Common'
 import { DonutChart } from '../components/Charts'
 
 const RANGES = [
@@ -23,16 +26,24 @@ export default function Categories() {
   const [expanded, setExpanded] = useState('')
   const [catTxns, setCatTxns] = useState([])
   const [catTxnsLoading, setCatTxnsLoading] = useState(false)
+  const [error, setError] = useState('')
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setLoading(true)
+    setError('')
     Promise.all([api.categories(), api.monthly(), api.summary()])
       .then(([c, m, s]) => {
         setApiCats(c)
         setMonthly(m)
         setSummary(s)
       })
+      .catch(() =>
+        setError('Category data could not be fetched. Check that the backend is running, then try again.')
+      )
       .finally(() => setLoading(false))
   }, [])
+
+  useEffect(load, [load])
 
   // First month included for the selected range (YYYY-MM); null = all.
   const startMonth = useMemo(() => {
@@ -125,13 +136,17 @@ export default function Categories() {
     setCatTxnsLoading(true)
     api.transactions({ category: expanded, per_page: 200, sort: 'amount', dir: 'DESC' })
       .then((d) => setCatTxns(d.transactions))
+      .catch(() => setCatTxns([]))
       .finally(() => setCatTxnsLoading(false))
   }, [expanded])
 
-  if (loading) return <Loading />
+  if (loading) return (<><PageHeader title="Categories" /><Loading /></>)
+  if (error) return (<><PageHeader title="Categories" /><ErrorState message={error} onRetry={load} /></>)
   if (!apiCats.length) return (<><PageHeader title="Categories" /><EmptyState /></>)
 
-  const donut = sorted.slice(0, 8).map((c) => ({ name: c.category, value: c.total }))
+  // Rounded once here so donut, rows and the footer total all agree.
+  const donut = sorted.slice(0, 8).map((c) => ({ name: c.category, value: roundINR(c.total) }))
+  const breakdownTotal = sumRounded(sorted.map((c) => c.total))
 
   const toggleSort = (key) => {
     if (sortKey === key) setSortDir(sortDir === 'asc' ? 'desc' : 'asc')
@@ -149,10 +164,21 @@ export default function Categories() {
 
   const Th = ({ label, k, right }) => (
     <th
-      onClick={() => toggleSort(k)}
-      className={`cursor-pointer select-none px-3 py-2 text-xs uppercase tracking-wider text-muted hover:text-text ${right ? 'text-right' : 'text-left'}`}
+      scope="col"
+      aria-sort={sortKey === k ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
+      className={`${thClass} ${right ? 'text-right' : 'text-left'}`}
     >
-      {label} {sortKey === k ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+      <button
+        type="button"
+        onClick={() => toggleSort(k)}
+        aria-label={`Sort by ${label}`}
+        className={`inline-flex items-center gap-1 uppercase tracking-[0.08em] transition-colors hover:text-text ${sortKey === k ? 'text-accent' : ''}`}
+      >
+        {label}
+        <span aria-hidden="true" className="text-[9px]">
+          {sortKey === k ? (sortDir === 'asc' ? '▲' : '▼') : '↕'}
+        </span>
+      </button>
     </th>
   )
 
@@ -160,7 +186,7 @@ export default function Categories() {
     <>
       <PageHeader
         title="Categories"
-        subtitle={selectedMonth ? `${cats.length} categories · ${formatMonth(selectedMonth)}` : rangeLabel}
+        subtitle={selectedMonth ? `${plural(cats.length, 'category')} · ${formatMonth(selectedMonth)}` : rangeLabel}
       />
 
       {/* Range pills + single-month selector */}
@@ -168,27 +194,30 @@ export default function Categories() {
         {RANGES.map((r) => (
           <button
             key={r.key}
+            type="button"
+            aria-pressed={range === r.key && !selectedMonth}
             onClick={() => {
               setRange(r.key)
               setSelectedMonth('')
             }}
-            className={`rounded-full px-3 py-1 font-sora text-xs transition-colors ${
+            className={`rounded-full px-3.5 py-1.5 font-sora text-xs transition-colors ${
               range === r.key && !selectedMonth
-                ? 'border border-accent/50 bg-accent/15 text-accent'
-                : 'border border-border text-muted hover:text-text'
+                ? 'border border-accent/50 bg-accent/15 font-semibold text-accent'
+                : 'border border-border bg-surface/50 text-muted hover:border-faint/60 hover:text-text'
             }`}
           >
             {r.label}
           </button>
         ))}
         <select
+          aria-label="Pick a single month"
           value={selectedMonth}
           onChange={(e) => {
             const m = e.target.value
             setSelectedMonth(m)
             setRange(m ? '' : 'all')
           }}
-          className={`rounded-full border px-3 py-1 font-sora text-xs ${
+          className={`rounded-full border px-3.5 py-1.5 font-sora text-xs ${
             selectedMonth ? 'border-accent/50 bg-accent/15 text-accent' : 'border-border bg-bg text-muted'
           }`}
         >
@@ -212,11 +241,12 @@ export default function Categories() {
 
         <Card title="Breakdown" className="lg:col-span-3">
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse">
+            <table className="w-full min-w-[520px] border-collapse">
+              <caption className="sr-only">Spend breakdown by category; activate a row to see its transactions</caption>
               <thead>
                 <tr className="border-b border-border">
                   <Th label="Category" k="category" />
-                  <Th label="Total ₹" k="total" right />
+                  <Th label="Total" k="total" right />
                   <Th label="% Total" k="pct_of_total" right />
                   <Th label="% Income" k="pct_of_income" right />
                   <Th label="MoM" k="mom_change" right />
@@ -225,28 +255,28 @@ export default function Categories() {
               <tbody>
                 {sorted.map((c) => {
                   const isOpen = expanded === c.category
-                  const txnSum = catTxns.reduce((a, t) => a + (t.amount || 0), 0)
+                  const txnSum = sumRounded(catTxns.map((t) => t.amount))
                   return (
-                    <>
+                    <Fragment key={c.category}>
                       <tr
-                        key={c.category}
                         onClick={() => setExpanded(isOpen ? '' : c.category)}
-                        className={`cursor-pointer border-b border-border/50 hover:bg-accent/5 ${rowBg(c.pct_of_income)}`}
+                        aria-expanded={isOpen}
+                        className={`cursor-pointer ${rowClass} ${rowBg(c.pct_of_income)}`}
                       >
-                        <td className="px-3 py-2 text-left font-sora text-sm text-text">
-                          <span className={`mr-2 inline-block text-xs text-muted transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}>▶</span>
+                        <td className={`${tdClass} text-left font-sora text-text`}>
+                          <span aria-hidden="true" className={`mr-2 inline-block text-[10px] text-faint transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}>▶</span>
                           {c.category}
                         </td>
-                        <td className="px-3 py-2 text-right text-sm text-text">₹{formatINR(c.total)}</td>
-                        <td className="px-3 py-2 text-right text-sm text-muted">{c.pct_of_total}%</td>
-                        <td className="px-3 py-2 text-right text-sm text-muted">{c.pct_of_income}%</td>
-                        <td className="px-3 py-2 text-right text-sm">
+                        <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>{formatRupee(c.total)}</td>
+                        <td className={`${tdClass} text-right text-muted`}>{formatPct(c.pct_of_total)}</td>
+                        <td className={`${tdClass} text-right text-muted`}>{formatPct(c.pct_of_income)}</td>
+                        <td className={`${tdClass} text-right`}>
                           {c.mom_change == null ? (
                             <span className="text-muted">—</span>
                           ) : (
                             <span className={c.mom_change > 0 ? 'text-red' : c.mom_change < 0 ? 'text-green' : 'text-muted'}>
                               {c.mom_change > 0 ? '+' : ''}
-                              {c.mom_change}%
+                              {formatPct(c.mom_change)}
                             </span>
                           )}
                         </td>
@@ -260,10 +290,10 @@ export default function Categories() {
                               ) : (
                                 <>
                                   <p className="mb-2 font-data text-xs text-muted">
-                                    {catTxns.length} transactions · ₹{formatINR(txnSum)}
+                                    {plural(catTxns.length, 'transaction')} · {formatRupee(txnSum)}
                                   </p>
                                   <div className="max-h-96 overflow-y-auto rounded-md border border-border">
-                                    <table className="w-full border-collapse">
+                                    <table className="w-full min-w-[440px] border-collapse">
                                       <thead>
                                         <tr className="sticky top-0 border-b border-border bg-card">
                                           <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Date</th>
@@ -276,7 +306,7 @@ export default function Categories() {
                                           <tr key={t.id} className="border-b border-border/40">
                                             <td className="px-3 py-1.5 font-data text-xs text-muted">{t.date}</td>
                                             <td className="px-3 py-1.5 font-sora text-xs text-text">{t.description}</td>
-                                            <td className="px-3 py-1.5 text-right font-data text-xs text-text">₹{formatINR(t.amount)}</td>
+                                            <td className="whitespace-nowrap px-3 py-1.5 text-right font-data text-xs text-text">{formatRupee(t.amount)}</td>
                                           </tr>
                                         ))}
                                         {catTxns.length === 0 && (
@@ -295,7 +325,7 @@ export default function Categories() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   )
                 })}
                 {sorted.length === 0 && (
@@ -306,8 +336,22 @@ export default function Categories() {
                   </tr>
                 )}
               </tbody>
+              {sorted.length > 0 && (
+                <tfoot>
+                  <tr className="border-t border-border">
+                    <td className={`${tdClass} font-sora text-muted`}>
+                      Total ({plural(sorted.length, 'category')})
+                    </td>
+                    <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
+                      {formatRupee(breakdownTotal)}
+                    </td>
+                    <td colSpan={3} />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
+          <RoundingNote className="mt-3" />
         </Card>
       </div>
     </>

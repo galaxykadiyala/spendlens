@@ -188,7 +188,7 @@ def test_setup_reprompts_empty_then_saves(tmp_path, capsys):
     env_path.write_text("GMAIL_ADDRESS=\nGMAIL_APP_PASSWORD=\n")
     inp, gp = _setup_inputs(
         ["", "Asha Rao", "user@example.com"],
-        ["1988-03-09", "abcd efgh ijkl mnop"] + [""] * 12)
+        ["1988-03-09", "abcd efgh ijkl mnop"] + [""] * len(fs.CARDS))
     updates = fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
     saved = fs.parse_env_text(env_path.read_text())
     assert saved["GMAIL_ADDRESS"] == "user@example.com"
@@ -213,7 +213,7 @@ def test_setup_keeps_existing_valid_values(tmp_path):
     env_path.write_text(
         "STATEMENT_NAME=Asha Rao\nSTATEMENT_DOB=1988-03-09\n"
         "GMAIL_ADDRESS=user@example.com\nGMAIL_APP_PASSWORD=abcdefghijklmnop\n")
-    inp, gp = _setup_inputs(["", ""], ["", ""] + [""] * 12)
+    inp, gp = _setup_inputs(["", ""], ["", ""] + [""] * len(fs.CARDS))
     fs.run_setup(env_path, input_fn=inp, getpass_fn=gp)
     saved = fs.parse_env_text(env_path.read_text())
     assert saved["GMAIL_APP_PASSWORD"] == "abcdefghijklmnop"

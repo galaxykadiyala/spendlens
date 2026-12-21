@@ -2,7 +2,7 @@
 
 > Indian credit-card spending analyzer. Drop your bank statements in, get a beautiful local dashboard. Nothing is uploaded anywhere — all parsing and storage happen on your machine.
 
-Works with HDFC (Diners Black, Swiggy, Year-End), HSBC LIVE+, IDFC First (Power+, Select), RBL (IndianOil XTRA & plain), Amazon Pay ICICI, IndusInd (CRED RuPay), Axis, and Standard Chartered.
+Works with HDFC (Diners Black, Swiggy, Year-End), HSBC LIVE+, IDFC First (Power+, Select), RBL (IndianOil XTRA & plain), Amazon Pay ICICI, IndusInd (CRED RuPay), Axis, Standard Chartered, SBI Card, Kotak, Amex (direct), AU Small Finance, and OneCard.
 
 ![Dashboard](docs/screenshot.png)
 
@@ -199,6 +199,16 @@ Your key stays in your local `.env` and is never committed.
 | IndusInd Bank | CRED RuPay |
 | Axis Bank | Amex / generic |
 | Standard Chartered | Ultimate (multi-card accounts) |
+| SBI Card | Generic rows (D/C amount suffix) |
+| Kotak | Generic rows |
+| Amex (direct) | Generic rows (negative amounts are credits) |
+| AU Small Finance | Generic rows |
+| OneCard | Generic rows (whole-rupee amounts) |
+
+> The SBI Card / Kotak / Amex / AU / OneCard parsers use the generic
+> statement-row shape and are validated on synthetic fixtures only —
+> check the reconciliation status on your first real statement from
+> each bank before relying on its totals.
 
 > ⚠️ A **Year-End** statement covers a full financial year and overlaps your monthly statements for the same period. Keep **either** the year-end **or** the monthly files for a given card — not both — or spend will be double-counted.
 
@@ -264,7 +274,8 @@ timeout means a stalled connection fails with a resume hint instead of
 hanging — just re-run the same command.
 
 It searches Gmail (IMAP) for statement emails from HDFC, HSBC, IDFC First,
-RBL, ICICI, IndusInd, Axis, Federal and Standard Chartered, saves attachments to
+RBL, ICICI, IndusInd, Axis, Federal, Standard Chartered, SBI Card, Kotak,
+Amex, AU Small Finance and OneCard, saves attachments to
 `data/statements_locked/`, and writes unlocked copies to
 `data/statements/` for `parse.py`. Re-runs are idempotent — already-fetched
 emails and already-unlocked files are skipped. A wrong or missing password

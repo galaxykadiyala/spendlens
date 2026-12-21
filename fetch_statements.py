@@ -167,6 +167,37 @@ BANKS = {
         "filename_markers": ["federal", "fedone"],
         "env": "PDF_PASSWORD_FEDERAL",
     },
+    "sbi": {
+        # SBI Card is the card subsidiary; sbi.co.in senders also mail
+        # bank-account statements, so the subject pattern below requires
+        # a card marker.
+        "senders": ["sbicard.com", "sbicards.com", "sbi.co.in",
+                    "sbi.bank.in"],
+        "filename_markers": ["sbicard"],
+        "env": "PDF_PASSWORD_SBI",
+    },
+    "kotak": {
+        "senders": ["kotak.com", "kotak.bank.in"],
+        "filename_markers": ["kotak"],
+        "env": "PDF_PASSWORD_KOTAK",
+    },
+    "amex": {
+        # Direct American Express only; Axis-issued Amex statements come
+        # from Axis senders and stay under "axis".
+        "senders": ["americanexpress.com", "aexp.com"],
+        "filename_markers": ["amex", "americanexpress"],
+        "env": "PDF_PASSWORD_AMEX",
+    },
+    "au": {
+        "senders": ["aubank.in", "au.bank.in"],
+        "filename_markers": ["aubank", "ausmallfinance"],
+        "env": "PDF_PASSWORD_AU",
+    },
+    "onecard": {
+        "senders": ["getonecard.app", "onecard.app"],
+        "filename_markers": ["onecard"],
+        "env": "PDF_PASSWORD_ONECARD",
+    },
     "sc": {
         # Card eStatement subjects may have no "credit card" wording;
         # the IN-CC marker in the subject ID identifies them as card
@@ -201,6 +232,14 @@ CARDS = [
     ("FEDERAL_ONE", "Federal One", "federal", ["federal"]),
     ("STANDARD_CHARTERED", "Standard Chartered", "sc",
      ["standardchartered", "stanchart", "ultimate", "incc"]),
+    ("SBI_CARD", "SBI Card", "sbi", ["sbicard", "sbi"]),
+    ("KOTAK", "Kotak", "kotak", ["kotak"]),
+    # After the Axis Amex entry above: an unscoped "amex" subject keeps
+    # mapping to Axis; bank-scoped detection (bank="amex") finds this.
+    ("AMEX", "Amex", "amex", ["amex", "americanexpress"]),
+    ("AU_SMALL_FINANCE", "AU Small Finance", "au",
+     ["aubank", "ausmallfinance"]),
+    ("ONECARD", "OneCard", "onecard", ["onecard"]),
 ]
 CARD_BY_SUFFIX = {suffix: (label, bank, markers)
                   for suffix, label, bank, markers in CARDS}
@@ -271,6 +310,14 @@ CARD_SUBJECT_PATTERNS = {
     # ID is the discriminator — an account eStatement would carry a
     # different ID pattern and stays excluded.
     "sc": r"credit card|ultimate|in-cc",
+    # New banks: require an explicit card marker so bank-account
+    # statements from the same sender domains stay excluded. Patterns
+    # are generic and unverified against real statement mail.
+    "sbi": r"sbi card|credit card",
+    "kotak": r"credit card",
+    "amex": r"credit card|card statement|american express",
+    "au": r"credit card",
+    "onecard": r"onecard|credit card",
 }
 _CARD_SUBJECT_RES = {bank: re.compile(pat, re.IGNORECASE)
                      for bank, pat in CARD_SUBJECT_PATTERNS.items()}

@@ -19,6 +19,17 @@ except ImportError:  # running from inside backend/
         classify_transaction, is_credit_type, is_payment_like, normalize_type,
     )
 
+try:
+    from backend.rewards_config import (
+        MATRIX_CATEGORIES, PRESETS, preset_for_card, preset_rate_per_100,
+        preset_return_pct,
+    )
+except ImportError:  # running from inside backend/
+    from rewards_config import (
+        MATRIX_CATEGORIES, PRESETS, preset_for_card, preset_rate_per_100,
+        preset_return_pct,
+    )
+
 # Resolve DB path from env, defaulting to ./data/spendlens.db relative to repo root.
 _DEFAULT_DB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "spendlens.db"
@@ -118,6 +129,10 @@ CREATE TABLE IF NOT EXISTS cards (
     fee_waiver_period_months INTEGER DEFAULT 12,
     points_balance INTEGER,
     points_expiry TEXT,
+    point_value_inr REAL,
+    cash_value_inr REAL,
+    best_redemption TEXT,
+    reward_preset TEXT,
     archived INTEGER DEFAULT 0,
     created_at TEXT,
     updated_at TEXT
@@ -178,6 +193,13 @@ _STATEMENT_MIGRATIONS = [
     ("empty_reason", "empty_reason TEXT DEFAULT ''"),
 ]
 
+_CARD_MIGRATIONS = [
+    ("point_value_inr", "point_value_inr REAL"),
+    ("cash_value_inr", "cash_value_inr REAL"),
+    ("best_redemption", "best_redemption TEXT"),
+    ("reward_preset", "reward_preset TEXT"),
+]
+
 
 def _existing_columns(conn, table):
     cur = conn.execute(f"PRAGMA table_info({table})")
@@ -194,6 +216,10 @@ def _migrate(conn):
     for name, ddl in _MIGRATIONS:
         if name not in cols:
             conn.execute(f"ALTER TABLE transactions ADD COLUMN {ddl}")
+    card_cols = _existing_columns(conn, "cards")
+    for name, ddl in _CARD_MIGRATIONS:
+        if card_cols and name not in card_cols:
+            conn.execute(f"ALTER TABLE cards ADD COLUMN {ddl}")
     stmt_cols = _existing_columns(conn, "statements")
     for name, ddl in _STATEMENT_MIGRATIONS:
         if stmt_cols and name not in stmt_cols:
@@ -1379,6 +1405,7 @@ def get_due_soon(limit=5, today=None, overdue_days=30):
 CARD_FIELDS = (
     "name", "credit_limit", "annual_fee", "fee_waiver_threshold",
     "fee_waiver_period_months", "points_balance", "points_expiry",
+    "point_value_inr", "cash_value_inr", "best_redemption", "reward_preset",
 )
 
 POINTS_EXPIRY_WARNING_DAYS = 60
@@ -1426,6 +1453,50 @@ def _subtract_months(day, months):
         next_first = date(year, month + 1, 1)
     last_day = (next_first - timedelta(days=1)).day
     return date(year, month, min(day.day, last_day))
+
+
+def _apply_reward_presets(conn):
+    """Seed researched reward config onto matching cards, once per card.
+
+    Only fills fields the user has not set and only inserts category
+    rates when the card has none; reward_preset marks the card as
+    seeded so later user edits (including clearing rates) stick.
+    """
+    if not _table_exists(conn, "cards"):
+        return 0
+    applied = 0
+    rows = conn.execute(
+        "SELECT id, name, point_value_inr, cash_value_inr, best_redemption, "
+        "reward_preset FROM cards WHERE reward_preset IS NULL"
+    ).fetchall()
+    for row in rows:
+        preset = preset_for_card(row["name"])
+        if not preset:
+            continue
+        conn.execute(
+            "UPDATE cards SET point_value_inr = COALESCE(point_value_inr, ?), "
+            "cash_value_inr = COALESCE(cash_value_inr, ?), "
+            "best_redemption = COALESCE(best_redemption, ?), "
+            "reward_preset = ? WHERE id = ?",
+            (preset["point_value_inr"], preset["cash_value_inr"],
+             preset["best_redemption"], preset["key"], row["id"]),
+        )
+        has_rates = conn.execute(
+            "SELECT 1 FROM card_reward_rates WHERE card_id = ? LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        if not has_rates:
+            cats = {"": preset["base_return_pct"], **preset["return_pct"]}
+            for category, pct in cats.items():
+                rate = preset_rate_per_100(preset, category or None)
+                if rate is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO card_reward_rates "
+                        "(card_id, category, rate_per_100) VALUES (?, ?, ?)",
+                        (row["id"], category, rate),
+                    )
+        applied += 1
+    return applied
 
 
 def _card_rates(conn, card_id):
@@ -1524,6 +1595,33 @@ def _enrich_card(conn, row, today):
         for cat, rate in sorted(rates.items())
     ]
     card["base_rate_per_100"] = rates.get("")
+
+    # Rupee valuation of points (best redemption + cash-like floor).
+    preset = preset_for_card(name)
+    card["reward_program"] = preset["product"] if preset else None
+    card["reward_currency"] = preset["currency"] if preset else None
+    card["reward_expiry"] = preset["expiry"] if preset else None
+    card["reward_caps"] = preset["caps"] if preset else None
+    card["reward_notes"] = preset["notes"] if preset else None
+    balance = card.get("points_balance")
+    pv, cv = card.get("point_value_inr"), card.get("cash_value_inr")
+    card["points_value_inr"] = (
+        round(balance * pv, 2) if balance is not None and pv else None)
+    card["points_cash_value_inr"] = (
+        round(balance * cv, 2) if balance is not None and cv else None)
+    earned_row = conn.execute(
+        "SELECT COALESCE(SUM(earned), 0) AS earned FROM reward_points "
+        "WHERE card = ?", (name,),
+    ).fetchone()
+    card["points_earned_total"] = int(earned_row["earned"] or 0)
+    card["points_earned_value_inr"] = (
+        round(card["points_earned_total"] * pv, 2) if pv else None)
+    card["effective_returns"] = [
+        {"category": cat, "return_pct": round(rate * pv, 3)}
+        for cat, rate in sorted(rates.items()) if pv
+    ]
+    card["base_return_pct"] = (
+        round(rates[""] * pv, 3) if pv and "" in rates else None)
     return card
 
 
@@ -1539,7 +1637,9 @@ def list_cards(today=None, include_archived=False):
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         _seed_cards(conn)
+        _apply_reward_presets(conn)
         conn.commit()
         sql = "SELECT * FROM cards"
         if not include_archived:
@@ -1559,6 +1659,9 @@ def get_card(card_id, today=None):
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+        _apply_reward_presets(conn)
+        conn.commit()
         row = conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
         return _enrich_card(conn, row, today) if row else None
     finally:
@@ -1720,12 +1823,20 @@ def recommend_card(amount, category=None, today=None):
                 else:
                     rate, source = 0.0, "none"
             waiver = card.get("fee_waiver") or {}
+            pv = card.get("point_value_inr")
+            est_points = amount / 100.0 * float(rate)
             ranked.append({
                 "card_id": card["id"],
                 "card": card["name"],
                 "rate_per_100": round(float(rate), 3),
                 "rate_source": source,
-                "estimated_points": round(amount / 100.0 * float(rate), 2),
+                "point_value_inr": pv,
+                "best_redemption": card.get("best_redemption"),
+                "effective_return_pct": (
+                    round(float(rate) * pv, 3) if pv else None),
+                "estimated_points": round(est_points, 2),
+                "estimated_value_inr": (
+                    round(est_points * pv, 2) if pv else None),
                 "fee_waiver_remaining": waiver.get("remaining"),
                 "fee_waiver_met": waiver.get("met"),
                 "points_balance": card.get("points_balance"),
@@ -1735,14 +1846,24 @@ def recommend_card(amount, category=None, today=None):
     finally:
         conn.close()
     ranked.sort(key=lambda r: (
+        -(r["estimated_value_inr"] if r["estimated_value_inr"] is not None
+          else -1),
         -r["estimated_points"],
         r["fee_waiver_remaining"] if r["fee_waiver_remaining"] is not None
         else float("inf"),
         r["card"].lower(),
     ))
+    best_value = ranked[0]["estimated_value_inr"] if ranked else None
     for i, entry in enumerate(ranked):
         entry["rank"] = i + 1
-        entry["recommended"] = i == 0 and entry["estimated_points"] > 0
+        entry["top3"] = i < 3
+        entry["value_diff_vs_best_inr"] = (
+            round(best_value - entry["estimated_value_inr"], 2)
+            if best_value is not None
+            and entry["estimated_value_inr"] is not None else None)
+        entry["recommended"] = i == 0 and (
+            (entry["estimated_value_inr"] or 0) > 0
+            or entry["estimated_points"] > 0)
     return {
         "amount": amount,
         "category": category or None,
@@ -1912,3 +2033,179 @@ def save_emi_review(plan_id, decision):
         conn.commit()
     finally:
         conn.close()
+# --------------------------------------------------------------------------- #
+# Reward valuation: category matrix, missed earnings, playbook
+# --------------------------------------------------------------------------- #
+def _card_return_pct(card, category):
+    """Effective return % for a card+category from configured rates ×
+    point value; falls back to the researched preset, else None."""
+    pv = card.get("point_value_inr")
+    rates = {r["category"]: r["rate_per_100"] for r in card.get("reward_rates", [])}
+    if pv:
+        if category and category in rates:
+            return round(rates[category] * pv, 3)
+        if "" in rates:
+            return round(rates[""] * pv, 3)
+    preset = preset_for_card(card["name"])
+    return preset_return_pct(preset, category)
+
+
+def reward_matrix(today=None):
+    """Best-card matrix: per category, every card ranked by effective
+    return % at best-value redemption."""
+    cards = list_cards(today=today)
+    matrix = []
+    for category in MATRIX_CATEGORIES:
+        ranked = []
+        for card in cards:
+            pct = _card_return_pct(card, category)
+            if pct is None:
+                continue
+            ranked.append({
+                "card": card["name"], "card_id": card["id"],
+                "return_pct": pct,
+                "point_value_inr": card.get("point_value_inr"),
+                "best_redemption": card.get("best_redemption"),
+            })
+        ranked.sort(key=lambda r: (-r["return_pct"], r["card"].lower()))
+        for i, entry in enumerate(ranked):
+            entry["rank"] = i + 1
+        matrix.append({
+            "category": category,
+            "best_card": ranked[0]["card"] if ranked else None,
+            "best_return_pct": ranked[0]["return_pct"] if ranked else None,
+            "ranked": ranked,
+        })
+    return matrix
+
+
+def missed_earnings(months=12, today=None):
+    """Estimate rewards earned vs optimal routing from transaction history.
+
+    Estimate only: applies current configured/preset effective returns
+    (best-value redemption) to each debit's category, ignoring caps,
+    minimums, merchant-specific rules, milestone bonuses and historical
+    rate changes. 'Earned' is what the card actually used would return
+    at today's rates, not statement-reported points.
+    """
+    today = today or date.today()
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
+    start = _subtract_months(today, int(months))
+    cards = list_cards(today=today)
+    by_name = {c["name"]: c for c in cards}
+    best_by_cat = {}
+    for row in reward_matrix(today=today):
+        if row["ranked"]:
+            best_by_cat[row["category"]] = row["ranked"][0]
+    conn = connect()
+    try:
+        txns = conn.execute(
+            "SELECT date, amount, card, category FROM transactions "
+            "WHERE excluded = 0 AND COALESCE(txn_type, 'debit') = 'debit' "
+            "AND date > ? AND date <= ?",
+            (start.isoformat(), today.isoformat()),
+        ).fetchall()
+    finally:
+        conn.close()
+    by_month, by_category = {}, {}
+    totals = {"spend": 0.0, "earned_inr": 0.0, "optimal_inr": 0.0,
+              "missed_inr": 0.0, "transactions": 0}
+    for t in txns:
+        amount = float(t["amount"] or 0)
+        if amount <= 0:
+            continue
+        category = t["category"] or "Miscellaneous"
+        card = by_name.get(t["card"])
+        actual_pct = _card_return_pct(card, category) if card else None
+        best = best_by_cat.get(category) or best_by_cat.get("Miscellaneous")
+        optimal_pct = best["return_pct"] if best else None
+        if actual_pct is None and optimal_pct is None:
+            continue
+        earned = amount * (actual_pct or 0) / 100.0
+        optimal = amount * (optimal_pct or 0) / 100.0
+        missed = max(optimal - earned, 0.0)
+        month = str(t["date"])[:7]
+        for bucket, key in ((by_month, month), (by_category, category)):
+            b = bucket.setdefault(key, {"spend": 0.0, "earned_inr": 0.0,
+                                        "optimal_inr": 0.0, "missed_inr": 0.0,
+                                        "transactions": 0})
+            b["spend"] += amount; b["earned_inr"] += earned
+            b["optimal_inr"] += optimal; b["missed_inr"] += missed
+            b["transactions"] += 1
+        totals["spend"] += amount; totals["earned_inr"] += earned
+        totals["optimal_inr"] += optimal; totals["missed_inr"] += missed
+        totals["transactions"] += 1
+    def finish(bucket, key_name):
+        out = [{key_name: k, **{f: round(v, 2) if isinstance(v, float) else v
+                                 for f, v in vals.items()}}
+               for k, vals in bucket.items()]
+        return out
+    months_out = sorted(finish(by_month, "month"), key=lambda r: r["month"])
+    cats_out = sorted(finish(by_category, "category"),
+                      key=lambda r: -r["missed_inr"])
+    return {
+        "months": int(months),
+        "window_start": start.isoformat(), "window_end": today.isoformat(),
+        "totals": {k: round(v, 2) if isinstance(v, float) else v
+                   for k, v in totals.items()},
+        "by_month": months_out,
+        "by_category": cats_out,
+        "assumptions": (
+            "Estimate at current configured/preset effective returns "
+            "(best-value redemption). Ignores caps, minimum transaction "
+            "sizes, merchant-specific rules, milestones and historical "
+            "rate changes. Earned = return on the card actually used; "
+            "optimal = best card for that category."),
+    }
+
+
+def reward_playbook(today=None):
+    """Optimization playbook: routing rules, per-card redemption/caps/
+    expiry/waiver actions. Computed locally from config + history."""
+    cards = list_cards(today=today)
+    matrix = reward_matrix(today=today)
+    routing = [{
+        "category": row["category"], "use_card": row["best_card"],
+        "return_pct": row["best_return_pct"],
+        "runner_up": (row["ranked"][1]["card"] if len(row["ranked"]) > 1 else None),
+        "runner_up_return_pct": (row["ranked"][1]["return_pct"]
+                                 if len(row["ranked"]) > 1 else None),
+    } for row in matrix if row["best_card"]]
+    card_actions = []
+    for card in cards:
+        preset = preset_for_card(card["name"])
+        actions = []
+        if card.get("points_expiry_warning"):
+            actions.append("Points expiring soon — redeem or transfer now.")
+        waiver = card.get("fee_waiver") or {}
+        if waiver and not waiver.get("met") and waiver.get("remaining"):
+            actions.append(
+                f"₹{waiver['remaining']:,.0f} more spend in the waiver "
+                "window waives the annual fee — route base-rate spend here "
+                "only if the fee saved beats rewards lost elsewhere.")
+        if preset and preset["cash_value_inr"] is not None and \
+                preset["point_value_inr"] > preset["cash_value_inr"]:
+            actions.append(
+                f"Never redeem at cash value ₹{preset['cash_value_inr']}/pt; "
+                f"best route is worth ₹{preset['point_value_inr']}/pt.")
+        card_actions.append({
+            "card": card["name"],
+            "program": card.get("reward_program"),
+            "point_value_inr": card.get("point_value_inr"),
+            "cash_value_inr": card.get("cash_value_inr"),
+            "best_redemption": card.get("best_redemption"),
+            "expiry": card.get("reward_expiry"),
+            "caps": card.get("reward_caps"),
+            "notes": card.get("reward_notes"),
+            "points_balance": card.get("points_balance"),
+            "points_value_inr": card.get("points_value_inr"),
+            "base_return_pct": card.get("base_return_pct"),
+            "fee_waiver": card.get("fee_waiver"),
+            "actions": actions,
+        })
+    return {"routing_rules": routing, "cards": card_actions,
+            "presets": [{k: p[k] for k in
+                         ("key", "product", "currency", "point_value_inr",
+                          "cash_value_inr", "best_redemption", "expiry", "caps")}
+                        for p in PRESETS]}

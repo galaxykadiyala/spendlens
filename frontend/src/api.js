@@ -45,6 +45,10 @@ export const api = {
     summary: () => client.get('/api/rewards/summary').then((r) => r.data),
     rates: () => client.get('/api/rewards/rates').then((r) => r.data),
     optimize: () => client.get('/api/rewards/optimize').then((r) => r.data),
+    matrix: () => client.get('/api/rewards/matrix').then((r) => r.data),
+    missed: (months = 12) =>
+      client.get('/api/rewards/missed', { params: { months } }).then((r) => r.data),
+    playbook: () => client.get('/api/rewards/playbook').then((r) => r.data),
     whichCard: (amount, category) =>
       client
         .get('/api/rewards/which-card', { params: { amount, category: category || undefined } })

@@ -43,6 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 try:
     from backend import db, parser, categorizer, emi, report
+    from backend import budgets as budget_service
     from backend.netting import effective_categories as _netting_effective_categories
     from backend.txn_types import (
         aggregate as aggregate_types,
@@ -57,6 +58,7 @@ except ImportError:  # running from inside backend/
     import categorizer
     import emi
     import report
+    import budgets as budget_service
     from netting import effective_categories as _netting_effective_categories
     from txn_types import (
         aggregate as aggregate_types,
@@ -637,7 +639,9 @@ def delete_card(card_id: int):
 def get_insights():
     txns = db.all_transactions()
     income = db.get_monthly_income()
-    insights = []
+    # Budget overspend/warning alerts for the current month lead the
+    # feed; they exist even before any transaction this month.
+    insights = budget_service.budget_alerts()
     if not txns:
         return insights
 
@@ -1218,6 +1222,82 @@ def export_json():
         },
     )
 
+
+
+# --------------------------------------------------------------------------- #
+# Category budgets
+# --------------------------------------------------------------------------- #
+class BudgetBody(BaseModel):
+    category: str
+    monthly_limit: float
+
+
+class BudgetUpdateBody(BaseModel):
+    category: str = None
+    monthly_limit: float = None
+
+
+def _budget_error(exc):
+    """Map a db ValueError to 409 (duplicate category) or 400."""
+    status = 409 if "already exists" in str(exc) else 400
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+@app.get("/api/budgets")
+def get_budgets(month: str = Query(None)):
+    """Budgets with progress vs net spend for a month (default current).
+
+    Each row carries spent/remaining/pct_used/overspent/status
+    (ok|warning|over) and, for the current month, a pace projection.
+    """
+    try:
+        return budget_service.budget_progress(month=month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/budgets/{budget_id}")
+def get_budget(budget_id: int, month: str = Query(None)):
+    """One budget with its progress for the month."""
+    try:
+        rows = budget_service.budget_progress(month=month)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    for row in rows:
+        if row["id"] == budget_id:
+            return row
+    raise HTTPException(status_code=404, detail="budget not found")
+
+
+@app.post("/api/budgets", status_code=201)
+def post_budget(body: BudgetBody):
+    """Create a monthly budget for a category (one per category)."""
+    try:
+        return db.create_budget(body.category, body.monthly_limit)
+    except ValueError as exc:
+        raise _budget_error(exc)
+
+
+@app.put("/api/budgets/{budget_id}")
+def put_budget(budget_id: int, body: BudgetUpdateBody):
+    """Update a budget's category and/or monthly limit."""
+    try:
+        updated = db.update_budget(
+            budget_id, category=body.category,
+            monthly_limit=body.monthly_limit)
+    except ValueError as exc:
+        raise _budget_error(exc)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="budget not found")
+    return updated
+
+
+@app.delete("/api/budgets/{budget_id}")
+def delete_budget(budget_id: int):
+    """Delete a budget."""
+    if not db.delete_budget(budget_id):
+        raise HTTPException(status_code=404, detail="budget not found")
+    return {"ok": True, "id": budget_id}
 
 @app.get("/")
 def root():

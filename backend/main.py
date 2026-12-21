@@ -755,6 +755,9 @@ class RecategorizeBody(BaseModel):
     id: int = None
     category: str
     pattern: str = None
+    # Learn a merchant rule from this correction (default). Set False to
+    # change only this transaction.
+    learn: bool = True
 
 
 @app.post("/api/recategorize")
@@ -762,29 +765,130 @@ def post_recategorize(body: RecategorizeBody):
     """Recategorize either a single transaction (by id) or a pattern.
 
     - If `pattern` is given, save it as an override and apply retroactively.
-    - If only `id` is given, update that transaction and also derive a pattern
-      from its description so future imports of the same merchant match.
+    - If only `id` is given and `learn` is true (default), derive a merchant
+      pattern from the normalized description, save it as an override and
+      apply retroactively; the response reports how many rows that touched.
+    - With `learn: false`, only the one transaction changes.
     """
     if not body.category:
         raise HTTPException(status_code=400, detail="category is required")
 
     if body.pattern:
         updated = categorizer.recategorize(body.pattern, body.category)
-        return {"ok": True, "updated": updated, "pattern": body.pattern.lower().strip()}
+        return {"ok": True, "updated": updated,
+                "retroactive_updated": updated,
+                "pattern": body.pattern.lower().strip(), "learned": True}
 
     if body.id is not None:
         txn = db.get_transaction(body.id)
         if not txn:
             raise HTTPException(status_code=404, detail="transaction not found")
-        db.update_transaction_category(body.id, body.category)
-        # Persist a pattern from the merchant description for future imports.
-        pattern = (txn.get("description") or "").strip().lower()
-        updated = 1
-        if pattern:
-            updated = categorizer.recategorize(pattern, body.category)
-        return {"ok": True, "updated": updated, "pattern": pattern}
+        db.confirm_category(body.id, body.category)
+        if not body.learn:
+            return {"ok": True, "updated": 1, "retroactive_updated": 0,
+                    "pattern": None, "learned": False}
+        pattern, retroactive = categorizer.learn_from_correction(
+            txn.get("description"), body.category)
+        return {"ok": True, "updated": max(retroactive, 1),
+                "retroactive_updated": retroactive,
+                "pattern": pattern or None, "learned": bool(pattern)}
 
     raise HTTPException(status_code=400, detail="provide either id or pattern")
+
+
+# --------------------------------------------------------------------------- #
+# Categorization rules (user overrides + built-in keyword rules)
+# --------------------------------------------------------------------------- #
+class RuleBody(BaseModel):
+    pattern: str
+    category: str
+    # PUT only: rename the rule to this pattern.
+    new_pattern: str = None
+    apply_retroactively: bool = True
+
+
+def _validate_rule(pattern, category):
+    pattern = str(pattern or "").strip().lower()
+    category = str(category or "").strip()
+    if len(pattern) < 2:
+        raise HTTPException(status_code=400,
+                            detail="pattern must be at least 2 characters")
+    if not category:
+        raise HTTPException(status_code=400, detail="category is required")
+    return pattern, category
+
+
+@app.get("/api/rules")
+def get_rules():
+    """User rules (editable) plus the built-in keyword rules (read-only).
+
+    User rules are matched first and always win over built-ins.
+    `match_count` previews how many transactions each user rule touches.
+    """
+    user_rules = [
+        {"pattern": pattern, "category": category,
+         "match_count": db.count_override_matches(pattern)}
+        for pattern, category in sorted(db.get_overrides())
+    ]
+    return {
+        "user_rules": user_rules,
+        "builtin_rules": categorizer.builtin_rules(),
+        "categories": sorted({r["category"] for r in categorizer.builtin_rules()}
+                             | {"Miscellaneous"}),
+    }
+
+
+@app.get("/api/rules/preview")
+def get_rule_preview(pattern: str = Query(...)):
+    """How many existing transactions a pattern would re-tag."""
+    pattern = str(pattern or "").strip().lower()
+    if len(pattern) < 2:
+        raise HTTPException(status_code=400,
+                            detail="pattern must be at least 2 characters")
+    return {"pattern": pattern,
+            "match_count": db.count_override_matches(pattern)}
+
+
+@app.post("/api/rules", status_code=201)
+def post_rule(body: RuleBody):
+    """Create/update a user rule, optionally applying it retroactively."""
+    pattern, category = _validate_rule(body.pattern, body.category)
+    if body.apply_retroactively:
+        updated = categorizer.recategorize(pattern, category)
+    else:
+        db.save_override(pattern, category)
+        updated = 0
+    return {"ok": True, "pattern": pattern, "category": category,
+            "retroactive_updated": updated}
+
+
+@app.put("/api/rules")
+def put_rule(body: RuleBody):
+    """Edit a user rule's category and/or pattern (new_pattern)."""
+    pattern, category = _validate_rule(body.pattern, body.category)
+    new_pattern = pattern
+    if body.new_pattern:
+        new_pattern, _ = _validate_rule(body.new_pattern, category)
+    if new_pattern != pattern:
+        if not db.rename_override(pattern, new_pattern, category):
+            raise HTTPException(status_code=404, detail="rule not found")
+    else:
+        if pattern not in dict(db.get_overrides()):
+            raise HTTPException(status_code=404, detail="rule not found")
+        db.save_override(pattern, category)
+    updated = (db.apply_override_retroactively(new_pattern, category)
+               if body.apply_retroactively else 0)
+    return {"ok": True, "pattern": new_pattern, "category": category,
+            "retroactive_updated": updated}
+
+
+@app.delete("/api/rules")
+def delete_rule(pattern: str = Query(...)):
+    """Delete a user rule. Already-categorized rows keep their category."""
+    pattern = str(pattern or "").strip().lower()
+    if not db.delete_override(pattern):
+        raise HTTPException(status_code=404, detail="rule not found")
+    return {"ok": True, "pattern": pattern}
 
 
 @app.get("/api/review-queue")
@@ -818,16 +922,22 @@ def get_review_queue():
 class BulkCategorizeItem(BaseModel):
     id: int
     category: str
+    # Learn a merchant rule from this correction (default). Set False to
+    # change only this transaction.
+    learn: bool = True
 
 
 @app.post("/api/bulk-categorize")
 def post_bulk_categorize(items: List[BulkCategorizeItem]):
     """Confirm categories for many transactions at once.
 
-    For each item: set category + confidence=1.0, and persist the cleaned
-    description as a category override so future parses match automatically.
+    Each item sets category + confidence=1.0. Unless `learn` is false, a
+    merchant rule is learned from the normalized description (deduplicated
+    across items) and applied retroactively. The response reports the rules
+    learned and how many existing transactions they re-tagged.
     """
     updated = 0
+    to_learn = {}  # pattern -> category, first correction wins per pattern
     for item in items:
         if not item.category:
             continue
@@ -835,12 +945,20 @@ def post_bulk_categorize(items: List[BulkCategorizeItem]):
         if not txn:
             continue
         db.confirm_category(item.id, item.category)
-        pattern = (txn.get("description") or "").strip().lower()
-        if pattern:
-            # Save the override (also retroactively tags matching siblings).
-            categorizer.recategorize(pattern, item.category)
         updated += 1
-    return {"updated": updated}
+        if item.learn:
+            pattern = categorizer.merchant_pattern(txn.get("description"))
+            if pattern and pattern not in to_learn:
+                to_learn[pattern] = item.category
+    learned = []
+    retroactive_updated = 0
+    for pattern, category in sorted(to_learn.items()):
+        count = categorizer.recategorize(pattern, category)
+        retroactive_updated += count
+        learned.append({"pattern": pattern, "category": category,
+                        "retroactive_updated": count})
+    return {"updated": updated, "learned": learned,
+            "retroactive_updated": retroactive_updated}
 
 
 @app.get("/api/rewards/summary")

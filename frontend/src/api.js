@@ -21,6 +21,13 @@ export const api = {
   recategorize: (body) => client.post('/api/recategorize', body).then((r) => r.data),
   reviewQueue: () => client.get('/api/review-queue').then((r) => r.data),
   bulkCategorize: (items) => client.post('/api/bulk-categorize', items).then((r) => r.data),
+  rules: () => client.get('/api/rules').then((r) => r.data),
+  rulePreview: (pattern) =>
+    client.get('/api/rules/preview', { params: { pattern } }).then((r) => r.data),
+  createRule: (body) => client.post('/api/rules', body).then((r) => r.data),
+  updateRule: (body) => client.put('/api/rules', body).then((r) => r.data),
+  deleteRule: (pattern) =>
+    client.delete('/api/rules', { params: { pattern } }).then((r) => r.data),
   rewards: {
     summary: () => client.get('/api/rewards/summary').then((r) => r.data),
     rates: () => client.get('/api/rewards/rates').then((r) => r.data),

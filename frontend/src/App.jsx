@@ -8,6 +8,7 @@ import Merchants from './pages/Merchants'
 import Transactions from './pages/Transactions'
 import Insights from './pages/Insights'
 import Review from './pages/Review'
+import Rules from './pages/Rules'
 import Rewards from './pages/Rewards'
 import Emi from './pages/Emi'
 
@@ -27,6 +28,7 @@ export default function App() {
           <Route path="/transactions" element={<Transactions />} />
           <Route path="/insights" element={<Insights />} />
           <Route path="/review" element={<Review />} />
+          <Route path="/rules" element={<Rules />} />
         </Routes>
       </main>
       <footer className="border-t border-border/60 py-4">

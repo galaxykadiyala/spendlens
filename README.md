@@ -156,12 +156,17 @@ one command. Passwords never leave your machine and are never committed
 2. In `.env` (copy from `.env.example` if needed), set:
    - `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD`
    - `STATEMENT_NAME` (name as on card) and `STATEMENT_DOB` (YYYY-MM-DD),
-     plus `CARD_LAST6_<BANK>` where a bank uses card digits (e.g. HSBC).
-     Most banks form the statement password from name + date of birth, so
-     the fetcher derives candidates locally per bank — preferring the
-     format hinted in the statement email itself — and you never maintain
-     per-bank passwords. Easiest: run `python fetch_statements.py --setup`
-     (hidden input, writes `.env` with 0600 permissions).
+     plus per-card `CARD_LAST6_<CARD>` (e.g. `CARD_LAST6_IDFC_POWER_PLUS`
+     and `CARD_LAST6_IDFC_SELECT` are separate cards) where a bank uses
+     card digits (e.g. HSBC). The card is detected from the statement
+     email subject/filename; if it can't be, every card of that bank is
+     tried. Most banks form the statement password from name + date of
+     birth, so the fetcher derives candidates locally per bank —
+     preferring the format hinted in the statement email itself — and you
+     never maintain per-bank passwords. Easiest: run
+     `python fetch_statements.py --setup` (hidden input, validates
+     required fields, confirms each value masked, asks card by card,
+     writes `.env` with 0600 permissions).
    - Or set explicit `PDF_PASSWORD_HDFC`, `PDF_PASSWORD_HSBC`, etc. —
      an explicit password is always tried before derived candidates.
 3. `pip install -r requirements.txt` (adds `pikepdf`).
@@ -178,7 +183,7 @@ python fetch_statements.py --setup        # save name/DOB/card digits to .env
 ```
 
 It searches Gmail (IMAP) for statement emails from HDFC, HSBC, IDFC First,
-RBL, ICICI, IndusInd, Axis and Standard Chartered, saves attachments to
+RBL, ICICI, IndusInd, Axis, Federal and Standard Chartered, saves attachments to
 `data/statements_locked/`, and writes unlocked copies to
 `data/statements/` for `parse.py`. Re-runs are idempotent — already-fetched
 emails and already-unlocked files are skipped. A wrong or missing password

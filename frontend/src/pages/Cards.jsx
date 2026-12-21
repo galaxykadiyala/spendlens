@@ -35,7 +35,7 @@ export default function Cards() {
     <>
       <PageHeader
         title="Cards"
-        subtitle={`${plural(cards.length, 'card')} · ${formatRupee(grandTotal)} total spend`}
+        subtitle={`${plural(cards.length, 'card')} · ${formatRupee(grandTotal)} net spend (refunds netted)`}
       />
 
       <Card title="Spend by Card">
@@ -60,8 +60,16 @@ export default function Cards() {
                 {formatPct(grandTotal ? (c.total / grandTotal) * 100 : 0)} of spend
               </span>
             </div>
+            <p className="mb-3 font-data text-xs text-muted">
+              Gross {formatRupee(c.gross_spend ?? c.total)}
+              {c.refunds > 0 && <> · Refunds <span className="text-green">−{formatRupee(c.refunds)}</span></>}
+              {c.cashback > 0 && <> · Cashback <span className="text-green">−{formatRupee(c.cashback)}</span></>}
+              {(c.fees > 0 || c.interest > 0) && (
+                <> · Fees+interest {formatRupee((c.fees || 0) + (c.interest || 0))} · Net cost {formatRupee(c.net_cost ?? c.total)}</>
+              )}
+            </p>
             <DonutChart
-              data={c.categories.slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
+              data={c.categories.filter((x) => x.total > 0).slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
               height={220}
             />
           </Card>

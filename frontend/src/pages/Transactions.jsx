@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, formatINR, formatRupee, colorFor, CATEGORIES, formatMonth, plural } from '../api'
+import {
+  api, formatINR, formatRupee, formatSignedRupee, signedAmount,
+  txnType, txnTypeLabel, TXN_TYPES, colorFor, CATEGORIES, formatMonth, plural,
+} from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState,
   inputClass, btnClass, thClass, tdClass, rowClass,
@@ -15,6 +18,7 @@ export default function Transactions() {
   const [card, setCard] = useState('')
   const [category, setCategory] = useState('')
   const [month, setMonth] = useState('')
+  const [txnTypeFilter, setTxnTypeFilter] = useState('')
   const [maxRange, setMaxRange] = useState(100000)
   const [amountCap, setAmountCap] = useState(100000)
   const [page, setPage] = useState(1)
@@ -65,6 +69,7 @@ export default function Transactions() {
     if (card) params.card = card
     if (category) params.category = category
     if (month) params.month = month
+    if (txnTypeFilter) params.txn_type = txnTypeFilter
     if (amountCap < maxRange) params.max_amount = amountCap
     if (!showExcluded) params.excluded = 0 // hide excluded unless toggled on
     api
@@ -81,12 +86,12 @@ export default function Transactions() {
     const id = setTimeout(load, 250)
     return () => clearTimeout(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, card, category, month, amountCap, page, sort, dir, showExcluded])
+  }, [q, card, category, month, txnTypeFilter, amountCap, page, sort, dir, showExcluded])
 
   // Reset to page 1 when filters change.
   useEffect(() => {
     setPage(1)
-  }, [q, card, category, month, amountCap, sort, dir, showExcluded])
+  }, [q, card, category, month, txnTypeFilter, amountCap, sort, dir, showExcluded])
 
   const months = summary?.months || []
   const cardOptions = useMemo(() => {
@@ -113,7 +118,7 @@ export default function Transactions() {
 
   const onAutoMatch = () => {
     postJson('/api/transactions/auto-exclude-refunds').then((d) => {
-      showToast(`${plural(d.pairs_found || 0, 'refund pair')} excluded`)
+      showToast(`${plural(d.pairs_found || 0, 'refund')} matched to original purchases`)
       load()
     })
   }
@@ -142,7 +147,7 @@ export default function Transactions() {
     <>
       <PageHeader title="Transactions" subtitle={`${plural(data.total, 'transaction')} matching`}>
         <button type="button" onClick={onAutoMatch} className={btnClass}>
-          ⟲ Auto-match refunds
+⟲ Match refunds
         </button>
         <a
           href={api.exportCsvUrl()}
@@ -159,7 +164,7 @@ export default function Transactions() {
       )}
 
       <Card className="mb-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -193,6 +198,15 @@ export default function Transactions() {
           >
             <option value="">All months</option>
             {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
+          </select>
+          <select
+            value={txnTypeFilter}
+            onChange={(e) => setTxnTypeFilter(e.target.value)}
+            aria-label="Filter by transaction type"
+            className={inputClass}
+          >
+            <option value="">All types</option>
+            {TXN_TYPES.map((t) => (<option key={t.key} value={t.key}>{t.label}</option>))}
           </select>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -234,6 +248,7 @@ export default function Transactions() {
                 <tr className="border-b border-border">
                   <Th label="Date" k="date" />
                   <Th label="Description" k="description" />
+                  <Th label="Type" k="txn_type" />
                   <Th label="Amount" k="amount" right />
                   <Th label="Card" k="card" />
                   <th scope="col" className={`${thClass} text-left`}>Category</th>
@@ -250,7 +265,18 @@ export default function Transactions() {
                   >
                     <td className={`${tdClass} whitespace-nowrap text-left text-muted`}>{t.date}</td>
                     <td className={`${tdClass} text-left font-sora text-text`}>{t.description}</td>
-                    <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>{formatRupee(t.amount)}</td>
+                    <td className={`${tdClass} whitespace-nowrap text-left`}>
+                      <span className={`rounded-full border px-2 py-0.5 font-sora text-[11px] ${
+                        signedAmount(t) < 0
+                          ? 'border-green/40 bg-green/10 text-green'
+                          : txnType(t) === 'payment'
+                            ? 'border-border bg-surface/60 text-muted'
+                            : 'border-border bg-surface/60 text-text'
+                      }`}>
+                        {txnTypeLabel(t)}
+                      </span>
+                    </td>
+                    <td className={`${tdClass} whitespace-nowrap text-right font-medium ${signedAmount(t) < 0 ? 'text-green' : 'text-text'}`}>{formatSignedRupee(t)}</td>
                     <td className={`${tdClass} text-left text-muted`}>{t.card}</td>
                     <td className={`${tdClass} text-left`}>
                       <select

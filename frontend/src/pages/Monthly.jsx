@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  api, formatRupee, colorFor, formatMonth, formatMonthShort, plural, roundINR, sumRounded,
+  api, formatRupee, formatSignedRupee, signedAmount, txnTypeLabel, colorFor,
+  formatMonth, formatMonthShort, plural, roundINR, sumRounded,
 } from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote,
@@ -72,7 +73,7 @@ export default function Monthly() {
   }, [rows, startMonth, endMonth, categories])
 
   const rangeTotal = sumRounded(chartData.map((d) => d.__total))
-  const txnTotal = sumRounded(monthTxns.map((t) => t.amount))
+  const txnTotal = sumRounded(monthTxns.map((t) => signedAmount(t)))
 
   const loadMonth = (month) => {
     setSelectedMonth(month)
@@ -91,7 +92,7 @@ export default function Monthly() {
     <>
       <PageHeader
         title="Monthly Trends"
-        subtitle={`${plural(chartData.length, 'month')} · ${formatRupee(rangeTotal)} total · click a month to expand it`}
+        subtitle={`${plural(chartData.length, 'month')} · ${formatRupee(rangeTotal)} net total (refunds netted) · click a month to expand it`}
       >
         <label htmlFor="monthly-from" className="font-data text-xs text-muted">From</label>
         <select
@@ -151,6 +152,7 @@ export default function Monthly() {
                     <th scope="col" className={`${thClass} text-left`}>Date</th>
                     <th scope="col" className={`${thClass} text-left`}>Description</th>
                     <th scope="col" className={`${thClass} text-left`}>Category</th>
+                    <th scope="col" className={`${thClass} text-left`}>Type</th>
                     <th scope="col" className={`${thClass} text-right`}>Amount</th>
                   </tr>
                 </thead>
@@ -162,15 +164,16 @@ export default function Monthly() {
                       <td className={`${tdClass}`}>
                         <span style={{ color: colorFor(t.category) }}>{t.category}</span>
                       </td>
-                      <td className={`${tdClass} whitespace-nowrap text-right text-text`}>
-                        {formatRupee(t.amount)}
+                      <td className={`${tdClass} text-muted`}>{txnTypeLabel(t)}</td>
+                      <td className={`${tdClass} whitespace-nowrap text-right ${signedAmount(t) < 0 ? 'text-green' : 'text-text'}`}>
+                        {formatSignedRupee(t)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-border">
-                    <td colSpan={3} className={`${tdClass} font-sora text-muted`}>
+                    <td colSpan={4} className={`${tdClass} font-sora text-muted`}>
                       Total ({plural(monthTxns.length, 'transaction')})
                     </td>
                     <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>

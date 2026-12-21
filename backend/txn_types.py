@@ -1,0 +1,228 @@
+"""Transaction typing and net-spend arithmetic.
+
+Every statement row is stored with a positive ``amount`` and a ``txn_type``:
+
+- ``debit``     ordinary purchase / cash withdrawal
+- ``refund``    merchant credit returning a purchase
+- ``cashback``  cashback / statement credit earned from the card
+- ``reversal``  a charge undone by the bank (fee/surcharge/EMI reversal)
+- ``fee``       annual/joining/processing/late/surcharge/GST-on-fee charges
+- ``interest``  finance/interest charges
+- ``payment``   card bill payment (never spend)
+
+Net spend is ``debits - refunds - cashback - reversals``. Fees and
+interest are not purchases, so they sit outside net spend and are added
+only in the net-cost view. Payments are excluded from both.
+"""
+
+import re
+
+TXN_TYPES = (
+    "debit", "refund", "cashback", "reversal", "fee", "interest", "payment",
+)
+CREDIT_TYPES = frozenset({"refund", "cashback", "reversal", "payment"})
+# Credits that reduce spend (payments settle the bill; they are not spend).
+SPEND_CREDIT_TYPES = frozenset({"refund", "cashback", "reversal"})
+
+_PAYMENT_PATTERNS = (
+    r"payment\s+(?:received|recieved|thank)",
+    r"payment\s*[-–—]\s*thank",
+    r"\bbbPS\b",
+    r"bill\s*desk\s+payment",
+    r"billdesk.*payment",
+    r"\bcc\s+payment\b",
+    r"card\s+payment",
+    r"online\s+(?:trf|transfer|payment).*(?:pymt|payment)",
+    r"imps\s+pmt",
+    r"neft.*(?:payment|pymt)",
+    r"autopay.*(?:payment|debit)",
+    r"payment\s+via",
+    r"pay\s+via",
+    r"payment/dp",
+    r"payment\s+credit",
+    r"amount\s+paid",
+)
+_CASHBACK_PATTERNS = (
+    r"cash\s*back",
+    r"statement\s+credit",
+    r"reward\s+(?:credit|redemption)",
+    r"points?\s+redemption\s+credit",
+    r"earned\s+cashback",
+)
+_REVERSAL_PATTERNS = (
+    r"reversal",
+    r"reversed",
+    r"surcharge\s+waiver",
+    r"fee\s+waiver",
+    r"waiver\s+of",
+    r"charge\s+waived",
+    r"emi\s+(?:closure|reversal|cancellation)",
+    r"principal\s+reversal",
+)
+_REFUND_PATTERNS = (
+    r"refund",
+    r"credit\s+note",
+    r"returned\s+amount",
+)
+_INTEREST_PATTERNS = (
+    r"interest\s+charge",
+    r"finance\s+charge",
+    r"interest\s+on",
+    r"revolving\s+interest",
+    r"late\s+payment\s+interest",
+)
+_FEE_PATTERNS = (
+    r"annual\s+fee",
+    r"joining\s+fee",
+    r"renewal\s+(?:membership\s+)?fee",
+    r"membership\s+fee",
+    r"processing\s+fee",
+    r"late\s+payment\s+(?:fee|charge)",
+    r"overlimit\s+(?:fee|charge)",
+    r"cash\s+advance\s+(?:fee|charge)",
+    r"foreign\s+(?:currency|transaction).*(?:fee|markup|mark-up)",
+    r"forex\s+mark-?up",
+    r"rent\s+(?:surcharge|transaction)\s+fee",
+    r"fuel\s+surcharge",
+    r"petro\s+surcharge",
+    r"surcharge\s+fee",
+    r"redemption\s+fee",
+    r"gst\s+on",
+    r"\bigst\b",
+    r"\bcgst\b",
+    r"\bsgst\b",
+    r"goods\s*(?:&|and)\s*service\s+tax",
+    r"service\s+tax",
+)
+
+
+def _matches(patterns, text):
+    return any(re.search(p, text, re.IGNORECASE) for p in patterns)
+
+
+def classify_transaction(description, is_credit=False):
+    """Classify one statement row from its description and DR/CR direction.
+
+    Direction wins where it matters: a credit described as a payment is a
+    payment, any other unexplained credit is a refund, and fee/interest
+    wording on a debit is a fee/interest charge rather than a purchase.
+    """
+    text = re.sub(r"\s+", " ", str(description or "")).strip()
+    if is_credit:
+        if _matches(_PAYMENT_PATTERNS, text):
+            return "payment"
+        if _matches(_CASHBACK_PATTERNS, text):
+            return "cashback"
+        if _matches(_REVERSAL_PATTERNS, text):
+            return "reversal"
+        # Fee/interest wording on a credit is the bank undoing that charge.
+        if _matches(_FEE_PATTERNS, text) or _matches(_INTEREST_PATTERNS, text):
+            return "reversal"
+        return "refund"
+
+    if _matches(_INTEREST_PATTERNS, text):
+        return "interest"
+    if _matches(_FEE_PATTERNS, text):
+        return "fee"
+    # A debit explicitly labelled a refund/cashback in the description is
+    # unusual; trust the direction and keep it a purchase-side debit.
+    return "debit"
+
+
+def normalize_type(row):
+    """Return a valid txn_type for a row dict, deriving it when absent."""
+    txn_type = str((row or {}).get("txn_type") or "").strip().lower()
+    if txn_type in TXN_TYPES:
+        return txn_type
+    is_credit = bool((row or {}).get("is_credit"))
+    amount = (row or {}).get("amount") or 0
+    try:
+        if float(amount) < 0:
+            is_credit = True
+    except (TypeError, ValueError):
+        pass
+    return classify_transaction((row or {}).get("description") or "", is_credit)
+
+
+def is_credit_type(txn_type):
+    return txn_type in CREDIT_TYPES
+
+
+def amount_of(row):
+    try:
+        return abs(float((row or {}).get("amount") or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def spend_contribution(row):
+    """Signed contribution to net spend (fees/interest/payments excluded)."""
+    txn_type = normalize_type(row)
+    amount = amount_of(row)
+    if txn_type == "debit":
+        return amount
+    if txn_type in SPEND_CREDIT_TYPES:
+        return -amount
+    return 0.0
+
+
+def net_cost_contribution(row):
+    """Signed contribution to net cost: net spend plus fees and interest."""
+    txn_type = normalize_type(row)
+    if txn_type in ("fee", "interest"):
+        return amount_of(row)
+    return spend_contribution(row)
+
+
+def empty_totals():
+    return {
+        "gross_spend": 0.0,
+        "refunds": 0.0,
+        "cashback": 0.0,
+        "reversals": 0.0,
+        "credits": 0.0,
+        "net_spend": 0.0,
+        "fees": 0.0,
+        "interest": 0.0,
+        "payments": 0.0,
+        "net_cost": 0.0,
+        "count": 0,
+        "debit_count": 0,
+        "credit_count": 0,
+    }
+
+
+def add_to_totals(totals, row):
+    txn_type = normalize_type(row)
+    amount = amount_of(row)
+    totals["count"] += 1
+    if txn_type == "debit":
+        totals["gross_spend"] += amount
+        totals["debit_count"] += 1
+    elif txn_type == "refund":
+        totals["refunds"] += amount
+        totals["credit_count"] += 1
+    elif txn_type == "cashback":
+        totals["cashback"] += amount
+        totals["credit_count"] += 1
+    elif txn_type == "reversal":
+        totals["reversals"] += amount
+        totals["credit_count"] += 1
+    elif txn_type == "fee":
+        totals["fees"] += amount
+    elif txn_type == "interest":
+        totals["interest"] += amount
+    elif txn_type == "payment":
+        totals["payments"] += amount
+        totals["credit_count"] += 1
+    totals["credits"] = totals["refunds"] + totals["cashback"] + totals["reversals"]
+    totals["net_spend"] = totals["gross_spend"] - totals["credits"]
+    totals["net_cost"] = totals["net_spend"] + totals["fees"] + totals["interest"]
+    return totals
+
+
+def aggregate(rows):
+    totals = empty_totals()
+    for row in rows or []:
+        add_to_totals(totals, row)
+    return totals

@@ -48,7 +48,7 @@ function Logo({ compact = false }) {
     <NavLink to="/" aria-label="SpendLens home" className="flex items-center gap-2.5 rounded-xl">
       <span
         aria-hidden="true"
-        className="bg-gradient-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-glow"
+        className="bg-gradient-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-on-accent shadow-glow"
       >
         <Icon name="lens" className="h-5 w-5" />
       </span>
@@ -94,9 +94,7 @@ function SearchButton({ compact = false }) {
       {!compact && (
         <>
           <span className="flex-1 text-left">Search…</span>
-          <kbd className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-faint">
-            ⌃K
-          </kbd>
+          <kbd>⌃K</kbd>
         </>
       )}
     </button>
@@ -131,7 +129,7 @@ function NavList({ reviewCount, compact = false, onNavigate }) {
                       compact ? 'justify-center px-2' : ''
                     } ${
                       isActive
-                        ? 'bg-accent/12 font-semibold text-accent'
+                        ? 'bg-accent/12 font-semibold text-accent shadow-sm'
                         : 'text-muted hover:translate-x-0.5 hover:bg-surface hover:text-text'
                     }`
                   }
@@ -149,7 +147,7 @@ function NavList({ reviewCount, compact = false, onNavigate }) {
                       {l.to === '/review' && reviewCount > 0 && (
                         <span
                           aria-hidden="true"
-                          className={`inline-flex min-w-[20px] items-center justify-center rounded-full bg-red px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white ${
+                          className={`inline-flex min-w-[20px] items-center justify-center rounded-full bg-red px-1.5 py-0.5 text-[11px] font-semibold leading-none text-on-red ${
                             compact ? 'absolute -right-0.5 -top-0.5' : ''
                           }`}
                         >
@@ -204,6 +202,24 @@ export default function NavBar({ collapsed, onToggleCollapse }) {
         </div>
         <NavList reviewCount={reviewCount} compact={collapsed} />
         <div className="space-y-1 border-t border-border/60 px-3 py-3">
+          {!collapsed && (
+            <div className="mb-2 flex items-center gap-2.5 rounded-2xl border border-border/60 bg-card/70 px-3 py-2.5">
+              <span
+                aria-hidden="true"
+                className="bg-gradient-accent flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[13px] font-bold"
+              >
+                S
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[13px] font-semibold leading-tight text-text">
+                  Personal workspace
+                </span>
+                <span className="block text-[11.5px] leading-tight text-faint">
+                  Local data only
+                </span>
+              </span>
+            </div>
+          )}
           <ThemeToggle compact={collapsed} />
           <button
             type="button"
@@ -250,7 +266,7 @@ export default function NavBar({ collapsed, onToggleCollapse }) {
             type="button"
             aria-label="Close navigation"
             onClick={() => setDrawerOpen(false)}
-            className="absolute inset-0 bg-black/45 backdrop-blur-sm"
+            className="absolute inset-0 bg-scrim/50 backdrop-blur-sm"
           />
           <div className="glass animate-pop-in absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border/70">
             <div className="flex items-center justify-between px-4 pb-2 pt-5">
@@ -299,7 +315,7 @@ export default function NavBar({ collapsed, onToggleCollapse }) {
                 {l.to === '/review' && reviewCount > 0 && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-[calc(50%-18px)] top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+                    className="absolute right-[calc(50%-18px)] top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red px-1 py-0.5 text-[10px] font-semibold leading-none text-on-red"
                   >
                     {reviewCount}
                   </span>

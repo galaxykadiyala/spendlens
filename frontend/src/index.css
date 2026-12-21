@@ -3,49 +3,78 @@
 @tailwind utilities;
 
 /*
- * Design tokens. Light is the default; [data-theme='dark'] flips every
- * token. The inline script in index.html sets data-theme before first
- * paint from localStorage, falling back to prefers-color-scheme.
+ * SpendLens design tokens (v2).
+ *
+ * Every UI colour in the app resolves through these variables: Tailwind
+ * utilities map to them (tailwind.config.js), chart chrome reads them at
+ * runtime (theme.js), and base element styles below cover inputs,
+ * buttons and kbd so no control can fall back to a browser-default
+ * dark/light look. The only literal colours left in src/ are the
+ * categorical data-viz palette in api.js, whose mid-tone hues are
+ * deliberately theme-independent.
+ *
+ * Palette: violet -> teal accent on warm off-white (light) and an
+ * elevated slate (dark, never near-black). Contrast for every
+ * text/background token pair is verified by
+ * `node scripts/check-theme-contrast.mjs` (WCAG AA, >= 4.5:1).
  */
 :root {
-  --c-bg: 246 247 250;
+  --c-bg: 247 247 245;
   --c-card: 255 255 255;
-  --c-surface: 238 241 247;
-  --c-border: 221 227 238;
+  --c-surface: 240 241 246;
+  --c-surface-2: 232 234 242;
+  --c-input: 255 255 255;
+  --c-border: 224 227 236;
   --c-accent: 99 82 232;
-  --c-accent-2: 13 148 176;
-  --c-green: 8 122 90;
-  --c-red: 196 38 58;
-  --c-text: 23 32 46;
-  --c-muted: 72 88 110;
-  --c-faint: 95 112 135;
-  --shadow-card: 0 1px 2px rgba(23, 32, 46, 0.05), 0 12px 32px -20px rgba(23, 32, 46, 0.22);
-  --shadow-lift: 0 4px 10px rgba(23, 32, 46, 0.08), 0 24px 48px -20px rgba(23, 32, 46, 0.3);
-  --glass: rgba(255, 255, 255, 0.72);
-  --mesh-a: rgba(99, 82, 232, 0.13);
-  --mesh-b: rgba(13, 148, 176, 0.11);
-  --mesh-c: rgba(236, 110, 178, 0.08);
+  --c-accent-2: 0 128 145;
+  --c-accent-strong: 86 68 214;
+  --c-gradient-end: 0 128 145;
+  --c-on-accent: 255 255 255;
+  --c-green: 7 118 86;
+  --c-on-green: 255 255 255;
+  --c-red: 190 34 55;
+  --c-on-red: 255 255 255;
+  --c-amber: 154 96 4;
+  --c-text: 24 27 38;
+  --c-muted: 74 82 102;
+  --c-faint: 96 105 128;
+  --c-scrim: 24 27 38;
+  --shadow-card: 0 1px 2px rgba(24, 27, 38, 0.04), 0 16px 40px -24px rgba(24, 27, 38, 0.22);
+  --shadow-lift: 0 6px 16px rgba(24, 27, 38, 0.08), 0 32px 64px -28px rgba(24, 27, 38, 0.32);
+  --glass: rgba(255, 255, 255, 0.78);
+  --mesh-a: rgba(99, 82, 232, 0.1);
+  --mesh-b: rgba(0, 128, 145, 0.08);
+  --mesh-c: rgba(219, 112, 184, 0.06);
   color-scheme: light;
 }
 
 :root[data-theme='dark'] {
-  --c-bg: 18 21 29;
-  --c-card: 27 32 44;
-  --c-surface: 36 43 58;
-  --c-border: 48 58 76;
-  --c-accent: 158 144 255;
+  --c-bg: 19 21 29;
+  --c-card: 28 31 42;
+  --c-surface: 37 41 55;
+  --c-surface-2: 46 51 68;
+  --c-input: 24 27 38;
+  --c-border: 54 60 78;
+  --c-accent: 172 159 255;
   --c-accent-2: 64 199 222;
+  --c-accent-strong: 101 80 232;
+  --c-gradient-end: 0 116 132;
+  --c-on-accent: 255 255 255;
   --c-green: 62 207 155;
-  --c-red: 251 125 140;
-  --c-text: 238 241 247;
-  --c-muted: 174 185 202;
-  --c-faint: 147 162 184;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 36px -20px rgba(0, 0, 0, 0.7);
-  --shadow-lift: 0 4px 12px rgba(0, 0, 0, 0.4), 0 28px 56px -20px rgba(0, 0, 0, 0.8);
-  --glass: rgba(27, 32, 44, 0.68);
-  --mesh-a: rgba(99, 82, 232, 0.2);
-  --mesh-b: rgba(13, 148, 176, 0.14);
-  --mesh-c: rgba(236, 110, 178, 0.1);
+  --c-on-green: 6 40 30;
+  --c-red: 252 135 150;
+  --c-on-red: 46 10 18;
+  --c-amber: 245 183 80;
+  --c-text: 240 242 248;
+  --c-muted: 178 186 204;
+  --c-faint: 150 159 180;
+  --c-scrim: 8 9 14;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 18px 44px -24px rgba(0, 0, 0, 0.65);
+  --shadow-lift: 0 8px 20px rgba(0, 0, 0, 0.35), 0 36px 72px -30px rgba(0, 0, 0, 0.8);
+  --glass: rgba(28, 31, 42, 0.72);
+  --mesh-a: rgba(124, 104, 255, 0.16);
+  --mesh-b: rgba(0, 160, 180, 0.1);
+  --mesh-c: rgba(219, 112, 184, 0.07);
   color-scheme: dark;
 }
 
@@ -61,15 +90,20 @@ body {
   color: rgb(var(--c-text));
   font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
     'Helvetica Neue', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  /* Subtle mesh gradient wash, fixed so it does not scroll with content. */
   background-image:
-    radial-gradient(900px 520px at 12% -10%, var(--mesh-a), transparent 62%),
-    radial-gradient(820px 480px at 88% -6%, var(--mesh-b), transparent 60%),
-    radial-gradient(720px 560px at 55% 112%, var(--mesh-c), transparent 64%);
+    radial-gradient(880px 500px at 8% -12%, var(--mesh-a), transparent 62%),
+    radial-gradient(800px 460px at 92% -8%, var(--mesh-b), transparent 60%),
+    radial-gradient(700px 540px at 55% 114%, var(--mesh-c), transparent 64%);
   background-attachment: fixed;
   background-repeat: no-repeat;
+}
+
+h1, h2, h3, h4 {
+  color: rgb(var(--c-text));
 }
 
 /* Smooth theme switch (class added briefly by the toggle). */
@@ -87,6 +121,7 @@ body {
 
 ::selection {
   background: rgb(var(--c-accent) / 0.28);
+  color: rgb(var(--c-text));
 }
 
 :focus-visible {
@@ -95,8 +130,68 @@ body {
   border-radius: 6px;
 }
 
+/* ------------------------------------------------------------------ */
+/* Base controls: themed in both modes, never browser-default.        */
+/* ------------------------------------------------------------------ */
+input,
+select,
+textarea {
+  background-color: rgb(var(--c-input));
+  color: rgb(var(--c-text));
+  border: 1px solid rgb(var(--c-border));
+  border-radius: 10px;
+  font: inherit;
+}
+input::placeholder,
+textarea::placeholder {
+  color: rgb(var(--c-faint));
+  opacity: 1;
+}
+input:disabled,
+select:disabled,
+textarea:disabled {
+  background-color: rgb(var(--c-surface));
+  color: rgb(var(--c-faint));
+  cursor: not-allowed;
+}
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
+  accent-color: rgb(var(--c-accent));
+}
+select option {
+  background-color: rgb(var(--c-card));
+  color: rgb(var(--c-text));
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid rgb(var(--c-border));
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background-color: rgb(var(--c-surface));
+  color: rgb(var(--c-muted));
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+a {
+  color: rgb(var(--c-accent));
+}
+
 /* Money and tabular data: humanist sans with tabular numerals.
-   Monospace is reserved for code/IDs via font-mono. */
+   Monospace is reserved for code/commands via font-mono. */
 .font-data,
 table td,
 table th {
@@ -104,11 +199,11 @@ table th {
   letter-spacing: -0.01em;
 }
 
-/* Card surface with a whisper of glass over the mesh background. */
+/* Card surface: solid, softly shadowed, hairline border. */
 .surface {
-  background-color: rgb(var(--c-card) / 0.88);
-  backdrop-filter: blur(10px) saturate(1.25);
-  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+  background-color: rgb(var(--c-card) / 0.92);
+  backdrop-filter: blur(10px) saturate(1.2);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
   box-shadow: var(--shadow-card);
 }
 
@@ -119,7 +214,6 @@ table th {
   -webkit-backdrop-filter: blur(18px) saturate(1.5);
 }
 
-/* Micro-interaction: cards lift gently on hover. */
 .card-hover {
   transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
 }
@@ -135,7 +229,48 @@ table th {
   color: transparent;
 }
 .bg-gradient-accent {
-  background-image: linear-gradient(92deg, rgb(var(--c-accent)), rgb(var(--c-accent-2)));
+  background-image: linear-gradient(120deg, rgb(var(--c-accent-strong)), rgb(var(--c-gradient-end)));
+  color: rgb(var(--c-on-accent));
+}
+
+/* Primary action button (tokenised; readable in both themes). */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background-image: linear-gradient(120deg, rgb(var(--c-accent-strong)), rgb(var(--c-gradient-end)));
+  color: rgb(var(--c-on-accent));
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: filter 0.2s ease, transform 0.2s ease;
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+.btn-primary:active {
+  transform: translateY(1px);
+}
+
+/* Small context pill used in page headers and breakdowns. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgb(var(--c-border));
+  border-radius: 999px;
+  background-color: rgb(var(--c-card) / 0.8);
+  color: rgb(var(--c-muted));
+  padding: 3px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pill strong {
+  color: rgb(var(--c-text));
+  font-weight: 600;
 }
 
 /* Skeleton shimmer. */
@@ -168,15 +303,6 @@ table th {
 }
 ::-webkit-scrollbar-track {
   background: transparent;
-}
-
-input[type='range'] {
-  accent-color: rgb(var(--c-accent));
-}
-
-select option {
-  background-color: rgb(var(--c-card));
-  color: rgb(var(--c-text));
 }
 
 @media (prefers-reduced-motion: reduce) {

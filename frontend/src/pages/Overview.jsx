@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   api, formatINR, formatMonth, formatRupee, formatDate,
-  plural, roundINR, sumRounded,
+  plural, roundINR, sumRounded, colorFor,
 } from '../api'
 import StatCard from '../components/StatCard'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, InsightCard,
   PaymentStatusBadge, RoundingNote, selectClass, thClass, tdClass, rowClass,
 } from '../components/Common'
-import { DonutChart, IncomeSpendBar } from '../components/Charts'
+import { IncomeSpendBar } from '../components/Charts'
+import { AreaSpark, Avatar, ProgressRing, SectionHeader, Stagger, TrendBadge } from '../components/ui'
+import Icon from '../components/icons'
 
 /**
  * Reconciliation counts, if the backend provides them. Accepts the shapes
@@ -63,87 +65,50 @@ function DueSoon({ items }) {
   const sorted = [...items].sort((a, b) =>
     String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'))
   )
-  const totalDue = sumRounded(sorted.map((i) => i.total_due))
   const totalRemaining = sumRounded(
     sorted.map((i) => (i.amount_remaining != null ? i.amount_remaining : i.total_due))
   )
   return (
-    <Card
-      title="Due Soon"
-      subtitle={
-        sorted.length
-          ? `${plural(sorted.length, 'payment')} · ${formatRupee(totalRemaining)} remaining of ${formatRupee(totalDue)} total due`
-          : undefined
-      }
-      className="mt-6"
-    >
-      {sorted.length === 0 ? (
-        <p className="font-data text-sm text-muted">
-          Nothing due soon — no upcoming statement payments found.
-        </p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse">
-            <caption className="sr-only">Upcoming statement payments</caption>
-            <thead>
-              <tr className="border-b border-border">
-                <th scope="col" className={`${thClass} text-left`}>Card</th>
-                <th scope="col" className={`${thClass} text-left`}>Statement</th>
-                <th scope="col" className={`${thClass} text-left`}>Due date</th>
-                <th scope="col" className={`${thClass} text-right`}>Total due</th>
-                <th scope="col" className={`${thClass} text-right`}>Minimum due</th>
-                <th scope="col" className={`${thClass} text-right`}>Remaining</th>
-                <th scope="col" className={`${thClass} text-right`}>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((item, i) => (
-                  <tr key={`${item.card}-${item.statement_month || item.due_date || i}`} className={rowClass}>
-                    <td className={`${tdClass} font-sora text-text`}>{item.card || '—'}</td>
-                    <td className={`${tdClass} text-muted`}>
-                      {item.statement_month ? formatMonth(item.statement_month) : '—'}
-                    </td>
-                    <td className={`${tdClass} whitespace-nowrap text-muted`}>
-                      {item.due_date ? formatDate(item.due_date) : '—'}
-                    </td>
-                    <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
-                      {item.total_due != null ? formatRupee(item.total_due) : '—'}
-                    </td>
-                    <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
-                      {item.minimum_due != null ? formatRupee(item.minimum_due) : '—'}
-                    </td>
-                    <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
-                      {item.amount_remaining != null
-                        ? formatRupee(item.amount_remaining)
-                        : '—'}
-                    </td>
-                    <td className={`${tdClass} text-right`}>
-                      <PaymentStatusBadge item={item} />
-                    </td>
-                  </tr>
-              ))}
-            </tbody>
-            {sorted.length > 1 && (
-              <tfoot>
-                <tr className="border-t border-border">
-                  <td colSpan={3} className={`${tdClass} font-sora text-muted`}>
-                    Total due
-                  </td>
-                  <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
-                    {formatRupee(totalDue)}
-                  </td>
-                  <td />
-                  <td className={`${tdClass} whitespace-nowrap text-right font-medium text-accent`}>
-                    {formatRupee(totalRemaining)}
-                  </td>
-                  <td />
-                </tr>
-              </tfoot>
-            )}
-          </table>
+    <section aria-label="Payments due soon">
+      <SectionHeader
+        title="Due soon"
+        subtitle={
+          sorted.length
+            ? `${plural(sorted.length, 'payment')} · ${formatRupee(totalRemaining)} remaining`
+            : 'No upcoming statement payments found.'
+        }
+      />
+      {sorted.length > 0 && (
+        <div className="no-scrollbar -mx-1 flex gap-3 overflow-x-auto px-1 pb-1">
+          {sorted.map((item, i) => (
+            <Stagger key={`${item.card}-${item.statement_month || item.due_date || i}`} index={i} className="min-w-[240px] flex-1">
+              <article className="surface card-hover h-full rounded-[22px] border border-border/70 p-4">
+                <div className="flex items-center gap-3">
+                  <Avatar name={item.card || 'Card'} size={38} />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold tracking-tight text-text">{item.card || '—'}</p>
+                    <p className="text-[12.5px] text-faint">
+                      {item.statement_month ? formatMonth(item.statement_month) : 'Statement'}
+                      {item.due_date ? ` · due ${formatDate(item.due_date)}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <p className="font-data mt-3 text-[26px] font-bold leading-none tracking-tight text-text">
+                  {formatRupee(item.amount_remaining != null ? item.amount_remaining : item.total_due)}
+                </p>
+                <p className="mt-1 text-[12.5px] text-muted">
+                  of {item.total_due != null ? formatRupee(item.total_due) : '—'} total
+                  {item.minimum_due != null ? ` · min ${formatRupee(item.minimum_due)}` : ''}
+                </p>
+                <div className="mt-3">
+                  <PaymentStatusBadge item={item} />
+                </div>
+              </article>
+            </Stagger>
+          ))}
         </div>
       )}
-    </Card>
+    </section>
   )
 }
 
@@ -230,11 +195,37 @@ export default function Overview() {
     const monthlyAvg = roundINR(total / n)
     const totalIncome = income * n
     const savingsRate = totalIncome ? ((totalIncome - total) / totalIncome) * 100 : 0
+    // Top movers: category change between the last two months in range.
+    const lastMonth = monthList[monthList.length - 1]
+    const prevMonth = monthList[monthList.length - 2]
+    const catByMonth = {}
+    for (const r of monthly) {
+      if (!inRange(r.month)) continue
+      const value = spendMode === 'gross'
+        ? Number(r.gross_spend ?? r.total) || 0
+        : Number(r.net_spend ?? r.total) || 0
+      catByMonth[r.month] = catByMonth[r.month] || {}
+      catByMonth[r.month][r.category] = (catByMonth[r.month][r.category] || 0) + value
+    }
+    const moverCats = new Set([
+      ...Object.keys(catByMonth[lastMonth] || {}),
+      ...Object.keys(catByMonth[prevMonth] || {}),
+    ])
+    const movers = [...moverCats]
+      .map((name) => {
+        const current = roundINR(catByMonth[lastMonth]?.[name] || 0)
+        const previous = roundINR(catByMonth[prevMonth]?.[name] || 0)
+        return { name, current, previous, change: current - previous }
+      })
+      .filter((m) => m.change !== 0)
+      .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))
+      .slice(0, 4)
+    const latestDelta = rows.length > 1 ? rows[rows.length - 1].delta : null
     const top6 = Object.entries(catTotals)
       .map(([name, value]) => ({ name, value: roundINR(value) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6)
-    return { income, total, n, monthlyAvg, savingsRate, top6, rows, breakdown }
+    return { income, total, n, monthlyAvg, savingsRate, top6, rows, breakdown, movers, latestDelta, lastMonth }
   }, [monthly, fromMonth, toMonth, summary, spendMode])
 
   if (loading) return (<><PageHeader title="Overview" /><Loading /></>)
@@ -252,13 +243,28 @@ export default function Overview() {
   const dueSoon = Array.isArray(summary.due_soon) ? summary.due_soon : null
   const reconciliation = reconciliationCounts(summary, statementsData)
 
+  const topCategory = view.top6[0]
+  const topShare = topCategory && view.total
+    ? Math.round((topCategory.value / view.total) * 100)
+    : 0
+  const insightLine = view.latestDelta != null && topCategory
+    ? `${spendMode === 'gross' ? 'Gross' : 'Net'} spend ${view.latestDelta >= 0 ? 'rose' : 'fell'} ${Math.abs(view.latestDelta).toFixed(0)}% in ${formatMonth(view.lastMonth)} vs the month before. ${topCategory.name} is your biggest category at ${topShare}% of the selected range.`
+    : topCategory
+      ? `${topCategory.name} is your biggest category at ${topShare}% of spend in the selected range.`
+      : 'Parse statements to see what is driving your spend.'
+
   return (
     <>
       <PageHeader
         title="Overview"
-        subtitle={`${formatMonth(fromMonth)} → ${formatMonth(toMonth)} · ${plural(view.n, 'month')} · ${plural(summary.card_count, 'card')}`}
+        meta={[
+          <span key="range"><strong>{formatMonth(fromMonth)} → {formatMonth(toMonth)}</strong></span>,
+          <span key="months">{plural(view.n, 'month')}</span>,
+          <span key="cards">{plural(summary.card_count, 'card')}</span>,
+          <span key="mode">{spendMode} spend</span>,
+        ]}
       >
-        <label htmlFor="overview-from" className="font-data text-xs text-muted">From</label>
+        <label htmlFor="overview-from" className="text-[13px] font-medium text-muted">From</label>
         <select
           id="overview-from"
           value={fromMonth}
@@ -267,7 +273,7 @@ export default function Overview() {
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
-        <label htmlFor="overview-to" className="font-data text-xs text-muted">To</label>
+        <label htmlFor="overview-to" className="text-[13px] font-medium text-muted">To</label>
         <select
           id="overview-to"
           value={toMonth}
@@ -276,14 +282,14 @@ export default function Overview() {
         >
           {months.map((m) => (<option key={m} value={m}>{formatMonth(m)}</option>))}
         </select>
-        <div className="flex rounded-full border border-border p-0.5" role="group" aria-label="Gross or net spend">
+        <div className="flex rounded-full border border-border bg-card p-0.5 shadow-sm" role="group" aria-label="Gross or net spend">
           {['net', 'gross'].map((mode) => (
             <button
               key={mode}
               type="button"
               aria-pressed={spendMode === mode}
               onClick={() => setSpendMode(mode)}
-              className={`rounded-full px-3 py-1 font-sora text-xs capitalize transition-colors ${
+              className={`rounded-full px-3.5 py-1 text-[13px] capitalize transition-colors ${
                 spendMode === mode
                   ? 'bg-accent/15 font-semibold text-accent'
                   : 'text-muted hover:text-text'
@@ -295,61 +301,94 @@ export default function Overview() {
         </div>
       </PageHeader>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard
-          label={spendMode === 'gross' ? 'Gross Spend' : 'Net Spend'}
-          prefix="₹"
-          value={formatINR(view.total)}
-          sub={spendMode === 'gross'
-            ? 'before refunds & cashback'
-            : 'debits − refunds − cashback − reversals'}
-          accent="accent"
-          spark={view.rows.map((r) => r.total)}
-        />
-        <StatCard
-          label="Monthly Avg"
-          prefix="₹"
-          value={formatINR(view.monthlyAvg)}
-          sub={`over ${plural(view.n, 'month')}`}
-          spark={view.rows.map((r) => r.total)}
-        />
-        <StatCard
-          label="Savings Rate"
-          value={`${view.savingsRate.toFixed(1)}%`}
-          sub={`income ${formatRupee(view.income)}/mo`}
-          accent={view.savingsRate >= 40 ? 'green' : view.savingsRate < 0 ? 'red' : 'text'}
-        />
-      </div>
+      {/* Insight feed lead: one plain-language read of the range. */}
+      <Stagger index={0}>
+        <div className="flex items-start gap-3 rounded-[22px] border border-accent/25 bg-accent/[0.07] px-5 py-4">
+          <span aria-hidden="true" className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
+            <Icon name="spark" className="h-5 w-5" />
+          </span>
+          <p className="text-[15px] leading-relaxed text-text">{insightLine}</p>
+        </div>
+      </Stagger>
 
-      <div
-        className="mt-4 flex flex-wrap gap-x-5 gap-y-1.5 font-data text-xs text-muted"
-        aria-label="Spend breakdown for selected range"
-      >
-        <span>Gross <span className="text-text">{formatRupee(view.breakdown.gross)}</span></span>
-        <span>Refunds <span className="text-green">−{formatRupee(view.breakdown.refunds)}</span></span>
-        <span>Cashback <span className="text-green">−{formatRupee(view.breakdown.cashback)}</span></span>
-        <span>Reversals <span className="text-green">−{formatRupee(view.breakdown.reversals)}</span></span>
-        <span>Net <span className="text-text">{formatRupee(view.breakdown.net)}</span></span>
-        <span>Fees + interest <span className="text-text">{formatRupee(view.breakdown.fees + view.breakdown.interest)}</span></span>
-        <span>Net cost <span className="text-text">{formatRupee(view.breakdown.netCost)}</span></span>
-        <span>Payments (excluded) <span className="text-faint">{formatRupee(view.breakdown.payments)}</span></span>
+      {/* Hero net-spend card + savings ring / monthly average rail. */}
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Stagger index={1} className="lg:col-span-2">
+          <section className="surface card-hover relative h-full overflow-hidden rounded-[26px] border border-border/70 p-6 pb-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-[13px] font-semibold text-muted">
+                  {spendMode === 'gross' ? 'Gross spend' : 'Net spend'} · selected range
+                </p>
+                <p className="font-data mt-1 text-[44px] font-bold leading-none tracking-tight text-text sm:text-[52px]">
+                  ₹{formatINR(view.total)}
+                </p>
+                <p className="mt-2 text-[13px] text-faint">
+                  {spendMode === 'gross'
+                    ? 'Before refunds and cashback'
+                    : 'Debits − refunds − cashback − reversals'}
+                </p>
+              </div>
+              <TrendBadge pct={view.latestDelta} />
+            </div>
+            <div className="-mx-6 mt-4">
+              <AreaSpark data={view.rows.map((r) => r.total)} height={92} />
+            </div>
+            <div
+              className="flex flex-wrap gap-1.5 border-t border-border/60 py-4"
+              aria-label="Spend breakdown for selected range"
+            >
+              <span className="pill">Gross <strong>{formatRupee(view.breakdown.gross)}</strong></span>
+              <span className="pill">Refunds <strong className="text-green">−{formatRupee(view.breakdown.refunds)}</strong></span>
+              <span className="pill">Cashback <strong className="text-green">−{formatRupee(view.breakdown.cashback)}</strong></span>
+              <span className="pill">Reversals <strong className="text-green">−{formatRupee(view.breakdown.reversals)}</strong></span>
+              <span className="pill">Fees + interest <strong>{formatRupee(view.breakdown.fees + view.breakdown.interest)}</strong></span>
+              <span className="pill">Net cost <strong>{formatRupee(view.breakdown.netCost)}</strong></span>
+              <span className="pill">Payments excluded <strong>{formatRupee(view.breakdown.payments)}</strong></span>
+            </div>
+          </section>
+        </Stagger>
+
+        <Stagger index={2}>
+          <div className="grid h-full grid-cols-1 gap-4">
+            <section className="surface card-hover flex items-center gap-4 rounded-[26px] border border-border/70 p-5">
+              <ProgressRing
+                pct={Math.max(0, Math.min(view.savingsRate, 100))}
+                size={92}
+                label={`${view.savingsRate.toFixed(0)}%`}
+                sublabel="saved"
+                color={view.savingsRate >= 0 ? 'rgb(var(--c-green))' : 'rgb(var(--c-red))'}
+              />
+              <div>
+                <p className="text-[13px] font-semibold text-muted">Savings rate</p>
+                <p className="mt-1 text-sm leading-relaxed text-faint">
+                  Income {formatRupee(view.income)}/mo vs {formatRupee(view.monthlyAvg)} average spend.
+                </p>
+              </div>
+            </section>
+            <StatCard
+              label="Monthly average"
+              prefix="₹"
+              value={formatINR(view.monthlyAvg)}
+              sub={`over ${plural(view.n, 'month')}`}
+              spark={view.rows.map((r) => r.total)}
+            />
+          </div>
+        </Stagger>
       </div>
 
       {reconciliation && (
         <div
-          className="mt-4 flex flex-wrap items-center gap-2 font-data text-xs"
+          className="mt-4 flex flex-wrap items-center gap-2 text-[13px]"
           aria-label="Statement reconciliation summary"
         >
-          <span className="text-[13px] font-medium text-faint">
-            Statement reconciliation
-          </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-green/40 bg-green/10 px-2.5 py-1 text-green">
-            <span aria-hidden="true">✓</span>
+          <span className="font-medium text-faint">Statement reconciliation</span>
+          <span className="pill border-green/40 bg-green/10 text-green">
+            <Icon name="check" className="h-3.5 w-3.5" />
             {plural(reconciliation.ok, 'statement')} reconciled
           </span>
           {reconciliation.warn > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-accent">
-              <span aria-hidden="true">!</span>
+            <span className="pill border-amber/40 bg-amber/10 text-amber">
               {plural(reconciliation.warn, 'statement')} need{reconciliation.warn === 1 ? 's' : ''} a look
             </span>
           )}
@@ -358,22 +397,70 @@ export default function Overview() {
 
       {dueSoon && <DueSoon items={dueSoon} />}
 
-      <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card title="Income vs Spend (monthly avg)">
+      {/* Top movers + category rings. */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div>
+          <SectionHeader title="Top movers" subtitle="Biggest category changes vs the previous month" />
+          <section className="surface rounded-[22px] border border-border/70 p-2">
+            {view.movers.length === 0 && (
+              <p className="px-4 py-5 text-sm text-muted">Not enough months in range to compare.</p>
+            )}
+            {view.movers.map((m, i) => (
+              <Stagger key={m.name} index={i}>
+                <div className="flex items-center gap-3 rounded-2xl px-3 py-2.5 transition-colors hover:bg-surface/70">
+                  <Avatar name={m.name} size={38} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-text">{m.name}</p>
+                    <p className="text-[12.5px] text-faint">
+                      {formatRupee(m.previous)} → {formatRupee(m.current)}
+                    </p>
+                  </div>
+                  <span className={`font-data text-sm font-bold ${m.change > 0 ? 'text-red' : 'text-green'}`}>
+                    {m.change > 0 ? '+' : '−'}{formatRupee(Math.abs(m.change))}
+                  </span>
+                </div>
+              </Stagger>
+            ))}
+          </section>
+        </div>
+
+        <div>
+          <SectionHeader title="Where it goes" subtitle="Share of spend by category, selected range" />
+          <section className="surface rounded-[22px] border border-border/70 p-5">
+            {view.top6.length === 0 ? (
+              <p className="text-sm text-muted">No spend in this range.</p>
+            ) : (
+              <div className="grid grid-cols-3 gap-x-2 gap-y-5">
+                {view.top6.map((c, i) => (
+                  <Stagger key={c.name} index={i} className="flex flex-col items-center gap-2 text-center">
+                    <ProgressRing
+                      pct={view.total ? (c.value / view.total) * 100 : 0}
+                      size={78}
+                      stroke={7}
+                      color={colorFor(c.name, i)}
+                    />
+                    <span className="max-w-full">
+                      <span className="block truncate text-[12.5px] font-semibold text-text">{c.name}</span>
+                      <span className="font-data block text-[12px] text-faint">{formatRupee(c.value)}</span>
+                    </span>
+                  </Stagger>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <Card title="Income vs spend" subtitle="Monthly average in the selected range">
           <IncomeSpendBar income={view.income} spend={view.monthlyAvg} />
-          <div className="mt-2 flex flex-wrap justify-between gap-2 font-data text-xs">
-            <span className="text-accent">Spent {formatRupee(view.monthlyAvg)}</span>
-            <span className="text-green">
+          <div className="mt-2 flex flex-wrap justify-between gap-2 text-[13px]">
+            <span className="font-medium text-accent">Spent {formatRupee(view.monthlyAvg)}</span>
+            <span className="font-medium text-green">
               Saved {formatRupee(Math.max(view.income - view.monthlyAvg, 0))}
             </span>
             <span className="text-faint">of {formatRupee(view.income)} income</span>
           </div>
-        </Card>
-
-        <Card title="Top 6 Categories (selected range)">
-          {view.top6.length ? <DonutChart data={view.top6} /> : (
-            <p className="font-data text-sm text-muted">No spend in this range.</p>
-          )}
         </Card>
       </div>
 
@@ -421,9 +508,10 @@ export default function Overview() {
         <RoundingNote className="mt-3" />
       </Card>
 
-      <h2 className="mb-3 mt-8 text-base font-semibold tracking-tight text-text">
-        Top Insights {fullRange ? '' : '(across all statements)'}
-      </h2>
+      <SectionHeader
+        title="Top insights"
+        subtitle={fullRange ? undefined : 'Across all statements'}
+      />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {insights.slice(0, 3).map((ins, i) => (
           <InsightCard key={i} insight={ins} />

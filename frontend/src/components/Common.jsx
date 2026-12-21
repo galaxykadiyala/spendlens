@@ -1,25 +1,54 @@
+import { useState } from 'react'
 import { daysUntil, formatRupee, plural } from '../api'
 import Icon from './icons'
 
-/* Shared control / table classes so every view looks like one product. */
+/* Shared control / table classes so every view looks like one product.
+   Colours are design tokens (index.css) in both themes. */
 export const inputClass =
-  'rounded-lg border border-border bg-bg/70 px-3 py-2 font-data text-sm text-text placeholder:text-faint transition-colors hover:border-faint/60 focus:border-accent/60'
+  'rounded-[10px] border border-border bg-input px-3 py-2 text-sm text-text shadow-sm transition-colors placeholder:text-faint hover:border-faint/60 focus:border-accent/70'
 export const selectClass =
-  'rounded-lg border border-border bg-bg/70 px-2.5 py-1.5 font-data text-xs text-text transition-colors hover:border-faint/60 focus:border-accent/60'
+  'rounded-[10px] border border-border bg-input px-2.5 py-1.5 text-[13px] font-medium text-text shadow-sm transition-colors hover:border-faint/60 focus:border-accent/70'
 export const btnClass =
-  'inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:border-faint/60 hover:text-text disabled:cursor-not-allowed disabled:opacity-40'
-export const thClass = 'px-3 py-2.5 text-xs font-semibold text-faint'
-export const tdClass = 'px-3 py-2.5 text-sm'
+  'inline-flex items-center gap-1.5 rounded-[10px] border border-border bg-card px-3 py-1.5 text-sm font-medium text-muted shadow-sm transition-all hover:-translate-y-px hover:border-faint/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0'
+export const primaryBtnClass = 'btn-primary'
+export const thClass = 'px-3 py-2.5 text-[12.5px] font-semibold text-faint'
+export const tdClass = 'px-3 py-2.5 text-sm text-text'
 export const rowClass = 'border-b border-border/50 transition-colors last:border-0 hover:bg-surface/60'
 
-export function PageHeader({ title, subtitle, children }) {
+/* Default context line per view, so loading/empty states still tell
+   the reader where they are and what the view is for. */
+const PAGE_CONTEXT = {
+  Overview: 'Your money at a glance — net spend, dues and what moved.',
+  'Monthly Trends': 'How spend rises and falls month to month.',
+  Categories: 'Where the money goes, by category.',
+  Cards: 'Every card in one wallet — spend, rewards and waivers.',
+  'Top Merchants': 'The places you spend with most.',
+  Transactions: 'Every parsed row, searchable and fixable.',
+  Statements: 'Bill totals, due dates and payment status.',
+  EMI: 'Instalment plans detected from your statements.',
+  Budgets: 'Monthly category limits and how you are tracking.',
+  Rewards: 'Points balances, earn rates and the best card to use.',
+  Insights: 'Patterns worth your attention.',
+  'Review Queue': 'Transactions waiting for a category.',
+  'Categorization Rules': 'Teach SpendLens how to label merchants.',
+}
+
+export function PageHeader({ title, subtitle, meta, children }) {
+  const context = subtitle || PAGE_CONTEXT[title]
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
       <div className="min-w-0">
-        <h1 className="font-sora text-2xl font-bold tracking-tight text-text sm:text-[28px] sm:leading-9">
+        <h1 className="text-[30px] font-bold leading-tight tracking-tight text-text sm:text-[34px]">
           {title}
         </h1>
-        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+        {context && <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted">{context}</p>}
+        {meta?.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {meta.map((m, i) => (
+              <span key={i} className="pill">{m}</span>
+            ))}
+          </div>
+        )}
       </div>
       {children && (
         <div className="flex flex-wrap items-center gap-2">{children}</div>
@@ -30,16 +59,16 @@ export function PageHeader({ title, subtitle, children }) {
 
 export function Card({ title, subtitle, action, children, className = '' }) {
   return (
-    <section className={`surface card-hover rounded-3xl border border-border/70 p-4 sm:p-5 ${className}`}>
+    <section className={`surface card-hover rounded-[22px] border border-border/70 p-5 sm:p-6 ${className}`}>
       {(title || action) && (
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             {title && (
-              <h2 className="text-base font-semibold tracking-tight text-text">
+              <h2 className="text-[16px] font-bold tracking-tight text-text">
                 {title}
               </h2>
             )}
-            {subtitle && <p className="mt-0.5 text-[13px] text-faint">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-[13px] text-muted">{subtitle}</p>}
           </div>
           {action}
         </div>
@@ -51,34 +80,74 @@ export function Card({ title, subtitle, action, children, className = '' }) {
 
 export function Loading({ label = 'Loading…' }) {
   return (
-    <div role="status" aria-live="polite" className="py-10">
+    <div role="status" aria-live="polite" className="py-2">
       <span className="sr-only">{label}</span>
       <div aria-hidden="true" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {[0, 1, 2].map((i) => (
           <div
             key={i}
-            className="surface h-28 rounded-3xl border border-border/70 p-5"
+            className="surface h-32 rounded-[22px] border border-border/70 p-5"
             style={{ animationDelay: `${i * 120}ms` }}
           >
             <div className="skeleton animate-shimmer h-3 w-24 rounded-full" />
-            <div className="skeleton animate-shimmer mt-4 h-7 w-36 rounded-lg" />
+            <div className="skeleton animate-shimmer mt-4 h-8 w-36 rounded-lg" />
             <div className="skeleton animate-shimmer mt-3 h-3 w-28 rounded-full" />
           </div>
         ))}
       </div>
-      <div aria-hidden="true" className="skeleton animate-shimmer mt-4 h-64 rounded-3xl border border-border/70" />
+      <div aria-hidden="true" className="skeleton animate-shimmer mt-4 h-56 rounded-[22px] border border-border/70" />
     </div>
   )
 }
 
-export function EmptyState({ message = 'No data yet. Parse some statements first.', title }) {
+const FETCH_COMMAND = 'python fetch_statements.py --parse'
+
+/**
+ * Compact empty state with a real next step: copy the fetch/parse
+ * command, or open the setup docs. Never a dead half-viewport.
+ */
+export function EmptyState({
+  message = 'No data yet. Fetch and parse your statements to fill this view.',
+  title = 'Nothing here yet',
+  showCommand = true,
+}) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(FETCH_COMMAND)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+    }
+  }
   return (
-    <div className="surface flex flex-col items-center justify-center gap-2 rounded-3xl border border-dashed border-border px-6 py-10 text-center">
+    <div className="surface mx-auto flex max-w-lg flex-col items-center gap-2 rounded-[22px] border border-dashed border-border px-6 py-8 text-center">
       <span aria-hidden="true" className="mb-1 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent/10 text-accent">
         <Icon name="inbox" className="h-6 w-6" />
       </span>
-      {title && <p className="text-base font-semibold text-text">{title}</p>}
+      <p className="text-base font-bold tracking-tight text-text">{title}</p>
       <p className="max-w-md text-sm leading-relaxed text-muted">{message}</p>
+      {showCommand && (
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          <code className="rounded-[10px] border border-border bg-surface px-3 py-2 font-mono text-[12.5px] text-text">
+            {FETCH_COMMAND}
+          </code>
+          <button type="button" onClick={copy} className={primaryBtnClass}>
+            <Icon name={copied ? 'check' : 'copy'} className="h-4 w-4" />
+            {copied ? 'Copied' : 'Copy command'}
+          </button>
+          <a
+            href="https://github.com/galaxykadiyala/spendlens#readme"
+            target="_blank"
+            rel="noreferrer"
+            className={btnClass}
+          >
+            Setup docs
+            <Icon name="external" className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      )}
     </div>
   )
 }
@@ -87,15 +156,15 @@ export function ErrorState({ message = 'Something went wrong while loading this 
   return (
     <div
       role="alert"
-      className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-red/40 bg-red/[0.06] px-6 py-10 text-center"
+      className="mx-auto flex max-w-lg flex-col items-center gap-3 rounded-[22px] border border-red/40 bg-red/[0.06] px-6 py-8 text-center"
     >
       <span aria-hidden="true" className="flex h-12 w-12 items-center justify-center rounded-2xl bg-red/10 text-red">
         <Icon name="alert" className="h-6 w-6" />
       </span>
-      <p className="max-w-md text-base font-semibold text-text">Couldn’t load this view</p>
+      <p className="text-base font-bold tracking-tight text-text">Couldn’t load this view</p>
       <p className="max-w-md text-sm leading-relaxed text-muted">{message}</p>
       {onRetry && (
-        <button type="button" onClick={onRetry} className={btnClass}>
+        <button type="button" onClick={onRetry} className={primaryBtnClass}>
           Try again
         </button>
       )}
@@ -121,7 +190,7 @@ export function InsightCard({ insight }) {
   const dot = { red: 'bg-red', amber: 'bg-accent', green: 'bg-green' }[insight.level] || 'bg-faint'
   return (
     <article
-      className={`surface card-hover rounded-3xl border border-border/70 border-l-4 p-5 ${styles[insight.level] || 'border-l-border'}`}
+      className={`surface card-hover rounded-[22px] border border-border/70 p-5 ${styles[insight.level] || 'border-l-border'}`}
     >
       <div className="flex items-start gap-2.5">
         <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot}`} />
@@ -140,7 +209,7 @@ export function CategoryBadge({ category, color }) {
   return (
     <span
       className="inline-flex max-w-full items-center truncate rounded-full border px-2 py-0.5 font-sora text-xs"
-      style={{ background: `${color}1f`, borderColor: `${color}45`, color }}
+      style={{ background: `color-mix(in srgb, ${color} 12%, transparent)`, borderColor: `color-mix(in srgb, ${color} 32%, transparent)`, color }}
     >
       {category}
     </span>

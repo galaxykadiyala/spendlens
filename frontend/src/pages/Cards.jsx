@@ -5,7 +5,9 @@ import {
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, RoundingNote, inputClass, btnClass,
 } from '../components/Common'
-import { HorizontalBarChart, DonutChart } from '../components/Charts'
+import { HorizontalBarChart } from '../components/Charts'
+import { Avatar, Stagger, identityGradient } from '../components/ui'
+import Icon from '../components/icons'
 import WhichCard from '../components/WhichCard'
 
 const EMPTY_FORM = {
@@ -205,7 +207,11 @@ export default function Cards() {
     <>
       <PageHeader
         title="Cards"
-        subtitle={`${plural(cards.length, 'card')} · ${formatRupee(grandTotal)} net spend (refunds netted)`}
+        meta={[
+          <span key="count">{plural(cards.length, 'card')}</span>,
+          <span key="total"><strong>{formatRupee(grandTotal)}</strong> net spend</span>,
+          <span key="note">refunds netted</span>,
+        ]}
       >
         <button type="button" onClick={() => setAdding((v) => !v)} className={`${btnClass} px-4 py-2`}>
           {adding ? 'Close' : '+ Add card'}
@@ -264,70 +270,123 @@ export default function Cards() {
 
       <WhichCard className="mt-6" />
 
-      <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {rounded.map((c) => (
-          <Card key={c.id} title={c.name}>
-            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <span className="font-data text-2xl font-medium tracking-tight text-text">
-                {formatRupee(c.total)}
-              </span>
-              <span className="font-data text-xs text-muted">
-                {formatPct(grandTotal ? (c.total / grandTotal) * 100 : 0)} of spend
-              </span>
-            </div>
-            <p className="mb-3 font-data text-xs text-muted">
-              Gross {formatRupee(c.gross_spend ?? c.total)}
-              {c.refunds > 0 && <> · Refunds <span className="text-green">−{formatRupee(c.refunds)}</span></>}
-              {c.cashback > 0 && <> · Cashback <span className="text-green">−{formatRupee(c.cashback)}</span></>}
-              {(c.fees > 0 || c.interest > 0) && (
-                <> · Fees+interest {formatRupee((c.fees || 0) + (c.interest || 0))} · Net cost {formatRupee(c.net_cost ?? c.total)}</>
-              )}
-            </p>
-            {c.categories.some((x) => x.total > 0) ? (
-              <DonutChart
-                data={c.categories.filter((x) => x.total > 0).slice(0, 6).map((x) => ({ name: x.category, value: roundINR(x.total) }))}
-                height={220}
+      {/* Wallet: each card is a visual tile with its own identity. */}
+      <div className="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+        {rounded.map((c, cardIndex) => {
+          const share = grandTotal ? (c.total / grandTotal) * 100 : 0
+          const topCats = c.categories.filter((x) => x.total > 0).slice(0, 3)
+          return (
+          <Stagger key={c.id} index={cardIndex}>
+          <article className="surface card-hover group overflow-hidden rounded-[26px] border border-border/70">
+            {/* Card artwork header */}
+            <div
+              className="relative overflow-hidden px-5 pb-5 pt-4 text-on-accent"
+              style={{ backgroundImage: identityGradient(c.name, 125) }}
+            >
+              <div
+                aria-hidden="true"
+                className="absolute -right-10 -top-14 h-40 w-40 rounded-full border-[22px] border-on-accent/15 transition-transform duration-500 group-hover:scale-110"
               />
-            ) : (
-              <p className="mb-3 text-sm text-faint">No category spend yet.</p>
-            )}
+              <div
+                aria-hidden="true"
+                className="absolute -bottom-16 right-16 h-32 w-32 rounded-full bg-on-accent/10"
+              />
+              <div className="relative flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-[15px] font-bold tracking-tight">{c.name}</p>
+                  <p className="text-[12px] font-medium opacity-80">
+                    {formatPct(share)} of net spend
+                  </p>
+                </div>
+                <Icon name="cards" className="h-6 w-6 shrink-0 opacity-90" />
+              </div>
+              {/* Chip motif */}
+              <div aria-hidden="true" className="relative mt-5 h-8 w-11 rounded-md border border-on-accent/50 bg-on-accent/20">
+                <span className="absolute inset-x-0 top-1/2 h-px bg-on-accent/50" />
+                <span className="absolute inset-y-0 left-1/2 w-px bg-on-accent/50" />
+              </div>
+              <p className="font-data relative mt-4 text-[30px] font-bold leading-none tracking-tight">
+                {formatRupee(c.total)}
+              </p>
+              <p className="relative mt-1.5 text-[12.5px] font-medium opacity-85">
+                Gross {formatRupee(c.gross_spend ?? c.total)}
+                {c.refunds > 0 && <> · refunds −{formatRupee(c.refunds)}</>}
+                {c.cashback > 0 && <> · cashback −{formatRupee(c.cashback)}</>}
+              </p>
+            </div>
 
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 font-data text-xs">
+            <div className="p-5 pt-4">
+              {/* Share-of-spend bar */}
+              <div
+                role="progressbar"
+                aria-label={`${c.name} share of net spend`}
+                aria-valuenow={Math.round(share)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 overflow-hidden rounded-full bg-surface-2"
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-700"
+                  style={{ width: `${Math.min(Math.max(share, 0), 100)}%`, backgroundImage: identityGradient(c.name, 90) }}
+                />
+              </div>
+
+              {topCats.length > 0 ? (
+                <ul className="mt-4 space-y-2">
+                  {topCats.map((x) => (
+                    <li key={x.category} className="flex items-center gap-2.5 text-sm">
+                      <Avatar name={x.category} size={26} className="rounded-[8px]" />
+                      <span className="min-w-0 flex-1 truncate font-medium text-text">{x.category}</span>
+                      <span className="font-data font-semibold text-text">{formatRupee(x.total)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-4 text-sm text-faint">No category spend yet.</p>
+              )}
+
+              {(c.fees > 0 || c.interest > 0) && (
+                <p className="mt-3 text-[12.5px] text-muted">
+                  Fees + interest {formatRupee((c.fees || 0) + (c.interest || 0))} · net cost{' '}
+                  <strong className="text-text">{formatRupee(c.net_cost ?? c.total)}</strong>
+                </p>
+              )}
+
+            <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-border/60 pt-3 text-[12.5px]">
               {c.credit_limit != null && (
                 <><dt className="text-faint">Credit limit</dt>
-                <dd className="text-right text-text">{formatRupee(c.credit_limit)}</dd></>
+                <dd className="font-data text-right font-medium text-text">{formatRupee(c.credit_limit)}</dd></>
               )}
               {c.annual_fee != null && (
                 <><dt className="text-faint">Annual fee</dt>
-                <dd className="text-right text-text">{formatRupee(c.annual_fee)}</dd></>
+                <dd className="font-data text-right font-medium text-text">{formatRupee(c.annual_fee)}</dd></>
               )}
               {c.points_balance != null && (
                 <><dt className="text-faint">Points balance</dt>
-                <dd className="text-right text-text">
+                <dd className="font-data text-right font-medium text-text">
                   {formatINR(c.points_balance)}
                   {c.points_balance_source === 'statement' ? ' (statement)' : ''}
                 </dd></>
               )}
               {c.points_expiry && (
                 <><dt className="text-faint">Points expiry</dt>
-                <dd className={`text-right ${c.points_expiry_warning ? 'font-medium text-red' : 'text-text'}`}>
+                <dd className={`text-right font-medium ${c.points_expiry_warning ? 'text-red' : 'text-text'}`}>
                   {formatDate(c.points_expiry)}
                 </dd></>
               )}
               {c.base_rate_per_100 != null && (
                 <><dt className="text-faint">Base rate</dt>
-                <dd className="text-right text-text">{c.base_rate_per_100} pts/₹100</dd></>
+                <dd className="font-data text-right font-medium text-text">{c.base_rate_per_100} pts/₹100</dd></>
               )}
               {(c.reward_rates || []).filter((r) => r.category).map((r) => (
                 <span key={r.category} className="contents">
                   <dt className="text-faint">{r.category} rate</dt>
-                  <dd className="text-right text-text">{r.rate_per_100} pts/₹100</dd>
+                  <dd className="font-data text-right font-medium text-text">{r.rate_per_100} pts/₹100</dd>
                 </span>
               ))}
             </dl>
 
             <WaiverProgress waiver={c.fee_waiver} />
-
 
             {editingId === c.id ? (
               <div className="mt-4 border-t border-border/60 pt-4">
@@ -352,8 +411,11 @@ export default function Cards() {
                 </button>
               </div>
             )}
-          </Card>
-        ))}
+            </div>
+          </article>
+          </Stagger>
+          )
+        })}
       </div>
     </>
   )

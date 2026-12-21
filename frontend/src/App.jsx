@@ -58,7 +58,7 @@ export default function App() {
         {/* key on pathname replays the enter animation per view */}
         <main
           key={location.pathname}
-          className="animate-fade-up mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 sm:pt-8 lg:pb-10"
+          className="animate-fade-up mx-auto w-full max-w-[1180px] flex-1 px-4 pb-24 pt-6 sm:px-8 sm:pt-9 lg:pb-12"
         >
           <Suspense fallback={<PageFallback />}>
           <Routes>
@@ -78,11 +78,10 @@ export default function App() {
           </Routes>
           </Suspense>
         </main>
-        <footer className="hidden border-t border-border/60 py-4 lg:block">
-          <p className="mx-auto max-w-6xl px-6 text-xs text-faint">
-            SpendLens · your statements, parsed and summarised locally. Press{' '}
-            <kbd className="rounded border border-border bg-card px-1 font-mono text-[10px]">Ctrl K</kbd>{' '}
-            to jump anywhere.
+        <footer className="hidden border-t border-border/50 py-4 lg:block">
+          <p className="mx-auto flex max-w-[1180px] items-center justify-between px-8 text-xs text-faint">
+            <span>SpendLens</span>
+            <span>Local-first · your statements never leave this device</span>
           </p>
         </footer>
       </div>

@@ -44,6 +44,23 @@ def effective_categories(transactions):
         if normalize_type(t) == "debit":
             debit_by_id[t.get("id")] = t
 
+    # Rent paid through a bill-pay channel sometimes arrives stored as
+    # Bills & Utilities. If its amount matches an established Rent
+    # debit (within 2%), treat it as Rent in every aggregate.
+    rent_amounts = [abs(t.get("amount") or 0) for t in transactions
+                    if normalize_type(t) == "debit"
+                    and (t.get("category") or "") == "Rent"]
+    for t in transactions:
+        desc = (t.get("description") or "").lower()
+        if (normalize_type(t) == "debit"
+                and category_by_id.get(t.get("id")) == "Bills & Utilities"
+                and ("bbps" in desc or "billdesk" in desc or "bill pay" in desc)
+                and rent_amounts):
+            amount = abs(t.get("amount") or 0)
+            if any(abs(amount - rent) <= max(1.0, rent * 0.02)
+                   for rent in rent_amounts):
+                category_by_id[t.get("id")] = "Rent"
+
     matched = set()
     for t in transactions:
         if normalize_type(t) != "refund" or not t.get("refund_matched"):

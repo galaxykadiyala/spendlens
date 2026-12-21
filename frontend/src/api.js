@@ -240,6 +240,7 @@ export const TXN_TYPES = [
   { key: 'interest', label: 'Interest' },
   { key: 'payment', label: 'Payment' },
   { key: 'unmatched_credit', label: 'Unmatched credit' },
+  { key: 'duplicate_credit', label: 'Duplicate credit' },
 ]
 
 export function txnType(t) {

@@ -184,7 +184,15 @@ export default function Overview() {
       breakdown.netCost += Number(r.net_cost ?? net) || 0
     }
     for (const k of Object.keys(breakdown)) breakdown[k] = roundINR(breakdown[k])
-    const monthList = Object.keys(monthTotals).sort()
+    const observed = Object.keys(monthTotals).sort()
+    const monthList = []
+    if (observed.length) {
+      const start = Number(observed[0].slice(0, 4)) * 12 + Number(observed[0].slice(5, 7)) - 1
+      const end = Number(observed[observed.length - 1].slice(0, 4)) * 12 + Number(observed[observed.length - 1].slice(5, 7)) - 1
+      for (let i = start; i <= end; i += 1) {
+        monthList.push(`${String(Math.floor(i / 12)).padStart(4, '0')}-${String(i % 12 + 1).padStart(2, '0')}`)
+      }
+    }
     const rows = monthList.map((m, i) => {
       const total = roundINR(monthTotals[m])
       const prev = i > 0 ? roundINR(monthTotals[monthList[i - 1]]) : null
@@ -192,10 +200,20 @@ export default function Overview() {
       return { month: m, total, delta }
     })
     const total = sumRounded(rows.map((r) => r.total))
-    const n = monthList.length || 1
-    const monthlyAvg = roundINR(total / n)
-    const totalIncome = income * n
-    const savingsRate = totalIncome ? ((totalIncome - total) / totalIncome) * 100 : 0
+    const n = monthList.length
+    const now = new Date()
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    const isPartialMonth = monthList[monthList.length - 1] === currentMonth
+      && new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() !== now.getDate()
+    const completeRows = isPartialMonth ? rows.slice(0, -1) : rows
+    const avgRows = completeRows.length ? completeRows : rows
+    const monthlyAvg = roundINR(sumRounded(avgRows.map((r) => r.total)) / (avgRows.length || 1))
+    const sortedTotals = avgRows.map((r) => r.total).sort((a, b) => a - b)
+    const mid = Math.floor(sortedTotals.length / 2)
+    const monthlyMedian = roundINR(sortedTotals.length
+      ? (sortedTotals.length % 2 ? sortedTotals[mid] : (sortedTotals[mid - 1] + sortedTotals[mid]) / 2)
+      : 0)
+    const savingsRate = income ? ((income - monthlyAvg) / income) * 100 : 0
     // Top movers: category change between the last two months in range.
     const lastMonth = monthList[monthList.length - 1]
     const prevMonth = monthList[monthList.length - 2]
@@ -226,7 +244,7 @@ export default function Overview() {
       .map(([name, value]) => ({ name, value: roundINR(value) }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6)
-    return { income, total, n, monthlyAvg, savingsRate, top6, rows, breakdown, movers, latestDelta, lastMonth }
+    return { income, total, n, monthlyAvg, monthlyMedian, avgMonthCount: avgRows.length, partialMonth: isPartialMonth ? currentMonth : null, savingsRate, top6, rows, breakdown, movers, latestDelta, lastMonth }
   }, [monthly, fromMonth, toMonth, summary, spendMode])
 
   if (loading) return (<><PageHeader title="Overview" /><Loading /></>)
@@ -312,6 +330,14 @@ export default function Overview() {
         </div>
       </Stagger>
 
+      {Array.isArray(summary.rent_warnings) && summary.rent_warnings.length > 0 && (
+        <div className="mt-4 rounded-[22px] border border-amber/40 bg-amber/10 px-5 py-4 text-sm text-text" role="alert">
+          <strong>Possible duplicate rent:</strong>{' '}
+          {summary.rent_warnings.map((w) => `${formatMonth(w.month)} has ${w.count} rent payments totalling ${formatRupee(w.total)}`).join('; ')}.
+          Nothing was removed automatically.
+        </div>
+      )}
+
       {/* Hero net-spend card + savings ring / monthly average rail. */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Stagger index={1} className="lg:col-span-2">
@@ -326,8 +352,8 @@ export default function Overview() {
                 </p>
                 <p className="mt-2 text-[13px] text-faint">
                   {spendMode === 'gross'
-                    ? 'Before refunds and cashback'
-                    : 'Debits − refunds − cashback − reversals'}
+                    ? 'Before refunds and cashback; fees shown separately'
+                    : 'Debits − refunds − cashback − reversals · excludes fees + interest'}
                 </p>
               </div>
               <TrendBadge pct={view.latestDelta} />
@@ -343,8 +369,8 @@ export default function Overview() {
               <span className="pill">Refunds <strong className="text-green">−{formatRupee(view.breakdown.refunds)}</strong></span>
               <span className="pill">Cashback <strong className="text-green">−{formatRupee(view.breakdown.cashback)}</strong></span>
               <span className="pill">Reversals <strong className="text-green">−{formatRupee(view.breakdown.reversals)}</strong></span>
-              <span className="pill">Fees + interest <strong>{formatRupee(view.breakdown.fees + view.breakdown.interest)}</strong></span>
-              <span className="pill">Net cost <strong>{formatRupee(view.breakdown.netCost)}</strong></span>
+              <span className="pill">Fees + interest (not in net spend) <strong>{formatRupee(view.breakdown.fees + view.breakdown.interest)}</strong></span>
+              <span className="pill">Net cost incl. fees <strong>{formatRupee(view.breakdown.netCost)}</strong></span>
               <span className="pill">Payments excluded <strong>{formatRupee(view.breakdown.payments)}</strong></span>
               {view.breakdown.unmatched > 0 && (
                 <span className="pill border-amber/40 bg-amber/10 text-amber">
@@ -376,7 +402,7 @@ export default function Overview() {
               label="Monthly average"
               prefix="₹"
               value={formatINR(view.monthlyAvg)}
-              sub={`over ${plural(view.n, 'month')}`}
+              sub={`median ${formatRupee(view.monthlyMedian)} · ${plural(view.avgMonthCount, 'complete month')}${view.partialMonth ? ` · ${formatMonth(view.partialMonth)} partial, excluded` : ''}`}
               spark={view.rows.map((r) => r.total)}
             />
           </div>

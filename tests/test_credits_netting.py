@@ -357,9 +357,11 @@ def test_api_net_spend_and_refund_category_matching(fresh_db):
     assert summary["unmatched_credits_total"] == 200.0
     assert summary["unmatched_credit_count"] == 1
     assert summary["unmatched_credits"][0]["amount"] == 200.0
-    assert summary["credit_audit_by_month"]["2026-04"] == {
-        "refunds_netted": 1000.0, "payments_excluded": 2000.0,
-        "unmatched_credits": 200.0, "unmatched_credit_count": 1}
+    audit = summary["credit_audit_by_month"]["2026-04"]
+    assert audit["refunds_netted"] == 1000.0
+    assert audit["payments_excluded"] == 2000.0
+    assert audit["unmatched_credits"] == 200.0
+    assert audit["unmatched_credit_count"] == 1
     assert summary["net_spend"] == -50.0
     assert summary["total_spend"] == -50.0
     assert summary["fees_total"] == 500.0

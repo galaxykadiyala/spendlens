@@ -16,7 +16,8 @@ import re
 import csv
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from statistics import median
 
 if sys.version_info < (3, 11):
     raise RuntimeError(
@@ -97,6 +98,52 @@ def _sorted_months(transactions):
     return sorted({_month_of(t["date"]) for t in transactions if _month_of(t["date"])})
 
 
+def _calendar_months(months):
+    """Every calendar month from first to last, including empty months."""
+    if not months:
+        return []
+    start = int(months[0][:4]) * 12 + int(months[0][5:7]) - 1
+    end = int(months[-1][:4]) * 12 + int(months[-1][5:7]) - 1
+    return [f"{i // 12:04d}-{i % 12 + 1:02d}" for i in range(start, end + 1)]
+
+
+def _month_stats(transactions, today=None):
+    """Average/median monthly net spend over complete calendar months.
+
+    The divisor is the actual calendar-month count in range (empty
+    months count as zero), and a partial current month is excluded
+    from both numerator and divisor.
+    """
+    months = _calendar_months(_sorted_months(transactions))
+    today = today or date.today()
+    current = today.strftime("%Y-%m")
+    # Last day check without calendar import gymnastics.
+    tomorrow = date.fromordinal(today.toordinal() + 1)
+    partial_month = current if months and months[-1] == current and tomorrow.month == today.month else None
+    complete = [m for m in months if m != partial_month]
+    totals = {m: {"net_spend": 0.0, "gross_spend": 0.0, "net_cost": 0.0}
+              for m in months}
+    grouped = _group_totals(
+        transactions, lambda t: _month_of(t.get("date")))
+    for month, values in grouped.items():
+        if month in totals:
+            totals[month] = values
+    def stats(key):
+        values = [totals[m][key] for m in complete]
+        return {
+            "average": sum(values) / len(values) if values else 0.0,
+            "median": median(values) if values else 0.0,
+        }
+    return {
+        "months": months,
+        "complete_months": complete,
+        "partial_month": partial_month,
+        "net": stats("net_spend"),
+        "gross": stats("gross_spend"),
+        "net_cost": stats("net_cost"),
+    }
+
+
 def _round(x, n=2):
     try:
         return round(float(x), n)
@@ -164,6 +211,7 @@ def _credit_audit_by_month(transactions):
         row = out.setdefault(month, {
             "refunds_netted": 0.0, "payments_excluded": 0.0,
             "unmatched_credits": 0.0, "unmatched_credit_count": 0,
+            "duplicate_credits": 0.0, "duplicate_credit_count": 0,
         })
         amount = abs(t.get("amount") or 0)
         txn_type = normalize_type(t)
@@ -174,11 +222,32 @@ def _credit_audit_by_month(transactions):
         elif txn_type == "unmatched_credit":
             row["unmatched_credits"] += amount
             row["unmatched_credit_count"] += 1
+        elif txn_type == "duplicate_credit":
+            row["duplicate_credits"] += amount
+            row["duplicate_credit_count"] += 1
     return {
         month: {k: (_round(v) if isinstance(v, float) else v)
                 for k, v in row.items()}
         for month, row in sorted(out.items())
     }
+
+
+def _rent_warnings(transactions, category_by_id):
+    """Flag months with multiple Rent debits; never auto-delete either."""
+    by_month = defaultdict(list)
+    for t in transactions:
+        if (normalize_type(t) == "debit"
+                and category_by_id.get(t.get("id")) == "Rent"):
+            month = _month_of(t.get("date"))
+            if month:
+                by_month[month].append(abs(t.get("amount") or 0))
+    return [
+        {"month": month, "count": len(amounts),
+         "total": _round(sum(amounts)),
+         "message": f"{len(amounts)} rent payments in {month}; "
+                    "check for a duplicate or overlap."}
+        for month, amounts in sorted(by_month.items()) if len(amounts) > 1
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -190,15 +259,17 @@ def get_summary():
     income = db.get_monthly_income()
     totals = aggregate_types(txns)
     total = totals["net_spend"]
-    months = _sorted_months(txns)
-    num_months = len(months) or 1
-    monthly_avg = total / num_months
+    month_stats = _month_stats(txns)
+    months = month_stats["months"]
+    num_months = len(months)
+    avg_months = len(month_stats["complete_months"]) or 1
+    monthly_avg = month_stats["net"]["average"]
     cards = {t["card"] for t in txns if t.get("card")}
     category_by_id, matched_refunds = _effective_categories(txns)
 
     # Savings rate over the observed period: income vs net cost of cards.
-    total_income = income * num_months
-    savings_rate = ((total_income - totals["net_cost"]) / total_income * 100) if total_income else 0
+    total_income = income * avg_months
+    savings_rate = ((income - monthly_avg) / income * 100) if income else 0
 
     dates = sorted(t["date"] for t in txns if t.get("date"))
     return {
@@ -236,8 +307,15 @@ def get_summary():
             txns, lambda t: category_by_id.get(t.get("id")) or "Refunds"),
         "matched_refund_count": len(matched_refunds),
         "monthly_avg": _round(monthly_avg),
-        "monthly_avg_gross": _round(totals["gross_spend"] / num_months),
-        "monthly_avg_net_cost": _round(totals["net_cost"] / num_months),
+        "monthly_avg_gross": _round(month_stats["gross"]["average"]),
+        "monthly_avg_net_cost": _round(month_stats["net_cost"]["average"]),
+        "monthly_median": _round(month_stats["net"]["median"]),
+        "monthly_median_gross": _round(month_stats["gross"]["median"]),
+        "monthly_median_net_cost": _round(month_stats["net_cost"]["median"]),
+        "avg_month_count": len(month_stats["complete_months"]),
+        "partial_month": month_stats["partial_month"],
+        "duplicate_credits_total": _round(totals.get("duplicate_credits", 0.0)),
+        "duplicate_credit_count": totals.get("duplicate_credit_count", 0),
         "savings_rate": _round(savings_rate, 1),
         "monthly_income": _round(income),
         "card_count": len(cards),
@@ -249,6 +327,7 @@ def get_summary():
             "end": dates[-1] if dates else None,
         },
         "months": months,
+        "rent_warnings": _rent_warnings(txns, category_by_id),
         "due_soon": db.get_due_soon(),
     }
 
@@ -284,9 +363,12 @@ def get_transactions(
         full = annotated.get(row.get("id"), row)
         row["effective_txn_type"] = full.get("effective_txn_type")
         row["refund_matched"] = bool(full.get("refund_matched"))
+        row["user_action"] = full.get("user_action")
+        row["user_refund_pair"] = bool(full.get("user_refund_pair"))
         row["txn_type"] = normalize_type(full)
         row["is_credit"] = row["txn_type"] in (
-            "refund", "cashback", "reversal", "payment", "unmatched_credit")
+            "refund", "cashback", "reversal", "payment", "unmatched_credit",
+            "duplicate_credit")
         row["signed_amount"] = _round(spend_contribution(full))
     return {
         "transactions": rows,
@@ -308,6 +390,19 @@ def post_exclude(txn_id: int, body: ExcludeBody):
     if n == 0:
         raise HTTPException(status_code=404, detail="transaction not found")
     return {"ok": True, "id": txn_id, "excluded": body.excluded}
+
+
+class RefundPairBody(BaseModel):
+    enabled: bool = True
+
+
+@app.post("/api/transactions/{txn_id}/refund-pair")
+def post_refund_pair(txn_id: int, body: RefundPairBody):
+    """User-confirmed refund pair: credit nets against spend, persistently."""
+    result = db.set_refund_pair(txn_id, body.enabled)
+    if result is None:
+        raise HTTPException(status_code=404, detail="transaction not found")
+    return {"ok": True, **result}
 
 
 @app.post("/api/transactions/auto-exclude-refunds")

@@ -103,6 +103,12 @@ CREATE TABLE IF NOT EXISTS budgets (
 );
 CREATE TABLE IF NOT EXISTS category_overrides (pattern TEXT PRIMARY KEY, category TEXT);
 CREATE TABLE IF NOT EXISTS emi_reviews (plan_id TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS transaction_user_actions (
+    fingerprint TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    paired_fingerprint TEXT,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS reward_points (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     card TEXT NOT NULL,
@@ -675,6 +681,10 @@ def insert_transactions_detailed(rows):
     conn = connect()
     try:
         parsed_at = datetime.now().isoformat(timespec="seconds")
+        user_actions = {}
+        if _table_exists(conn, "transaction_user_actions"):
+            user_actions = {r["fingerprint"]: r["action"] for r in conn.execute(
+                "SELECT fingerprint, action FROM transaction_user_actions")}
         occurrences = Counter()
         inserted = 0
         for r in rows:
@@ -685,13 +695,17 @@ def insert_transactions_detailed(rows):
                 f"{base}|{occurrence}".encode("utf-8")
             ).hexdigest()
             txn_type = normalize_type(r)
+            user_action = user_actions.get(fingerprint)
+            excluded = 1 if user_action == "excluded" else 0
+            if user_action == "refund_pair":
+                txn_type = "refund"
             cur = conn.execute(
                 "INSERT OR IGNORE INTO transactions "
                 "(date, description, raw_description, amount, card, category, "
                 " source_file, parsed_at, confidence, suggested_category, "
                 " card_number, is_credit, fingerprint, txn_type, section, "
-                " emi_flag) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " emi_flag, excluded) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     r.get("date"),
                     r.get("description"),
@@ -709,6 +723,7 @@ def insert_transactions_detailed(rows):
                     txn_type,
                     r.get("section", "") or "",
                     r.get("emi_flag"),
+                    excluded,
                 ),
             )
             inserted += cur.rowcount
@@ -925,21 +940,104 @@ def all_transactions(include_excluded=False):
     """
     rows, _ = query_transactions(order_by="date", order_dir="ASC",
                                  include_excluded=include_excluded)
+    conn = connect()
+    try:
+        if _table_exists(conn, "transaction_user_actions"):
+            actions = {r["fingerprint"]: r["action"] for r in conn.execute(
+                "SELECT fingerprint, action FROM transaction_user_actions")}
+            for row in rows:
+                row["user_action"] = actions.get(row.get("fingerprint"))
+                row["user_refund_pair"] = row["user_action"] == "refund_pair"
+    finally:
+        conn.close()
     # Resolve refund/payment/unmatched over the full set so every
     # aggregate slice nets only explicit or debit-matched refunds.
     return annotate_credit_types(rows)
 
 
 def toggle_excluded(txn_id, excluded):
-    """Set the excluded flag (bool) on a transaction. Returns rows affected."""
+    """Set excluded persistently (fingerprint-keyed, survives --clear)."""
     conn = connect()
     try:
+        row = conn.execute(
+            "SELECT fingerprint FROM transactions WHERE id = ?",
+            (txn_id,)).fetchone()
+        if row is None:
+            return 0
         cur = conn.execute(
             "UPDATE transactions SET excluded = ? WHERE id = ?",
             (1 if excluded else 0, txn_id),
         )
+        if row["fingerprint"]:
+            if excluded:
+                conn.execute(
+                    "INSERT INTO transaction_user_actions "
+                    "(fingerprint, action, updated_at) VALUES (?, 'excluded', ?) "
+                    "ON CONFLICT(fingerprint) DO UPDATE SET action='excluded', "
+                    "updated_at=excluded.updated_at",
+                    (row["fingerprint"], datetime.now().isoformat(timespec="seconds")))
+            else:
+                conn.execute(
+                    "DELETE FROM transaction_user_actions "
+                    "WHERE fingerprint = ? AND action = 'excluded'",
+                    (row["fingerprint"],))
         conn.commit()
         return cur.rowcount
+    finally:
+        conn.close()
+
+
+def set_refund_pair(txn_id, enabled=True):
+    """Mark/unmark a credit as a user-confirmed refund pair.
+
+    Persisted by fingerprint so it survives a clear/re-parse. The best
+    same-card/same-amount debit candidate is recorded as the pair when
+    one exists; the credit nets either way. Returns dict or None.
+    """
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT * FROM transactions WHERE id = ?", (txn_id,)).fetchone()
+        if row is None:
+            return None
+        row = dict(row)
+        if not enabled:
+            if row.get("fingerprint"):
+                conn.execute(
+                    "DELETE FROM transaction_user_actions "
+                    "WHERE fingerprint = ? AND action = 'refund_pair'",
+                    (row["fingerprint"],))
+            txn_type = classify_transaction(
+                row.get("description") or "", bool(row.get("is_credit")))
+            conn.execute(
+                "UPDATE transactions SET txn_type = ? WHERE id = ?",
+                (txn_type, txn_id))
+            conn.commit()
+            return {"id": txn_id, "refund_pair": False, "paired_id": None}
+        paired = conn.execute(
+            "SELECT id, fingerprint FROM transactions "
+            "WHERE id != ? AND card IS ? AND ABS(amount - ?) < 0.01 "
+            "AND COALESCE(is_credit, 0) = 0 "
+            "ORDER BY ABS(julianday(date) - julianday(?)) LIMIT 1",
+            (txn_id, row.get("card"), abs(row.get("amount") or 0),
+             row.get("date"))).fetchone()
+        if row.get("fingerprint"):
+            conn.execute(
+                "INSERT INTO transaction_user_actions "
+                "(fingerprint, action, paired_fingerprint, updated_at) "
+                "VALUES (?, 'refund_pair', ?, ?) "
+                "ON CONFLICT(fingerprint) DO UPDATE SET action='refund_pair', "
+                "paired_fingerprint=excluded.paired_fingerprint, "
+                "updated_at=excluded.updated_at",
+                (row["fingerprint"],
+                 paired["fingerprint"] if paired else None,
+                 datetime.now().isoformat(timespec="seconds")))
+        conn.execute(
+            "UPDATE transactions SET txn_type = 'refund', is_credit = 1, "
+            "excluded = 0 WHERE id = ?", (txn_id,))
+        conn.commit()
+        return {"id": txn_id, "refund_pair": True,
+                "paired_id": paired["id"] if paired else None}
     finally:
         conn.close()
 

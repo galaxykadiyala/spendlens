@@ -1,5 +1,6 @@
 data/statements/
 data/*.db
+data/backups/
 data/*.csv
 __pycache__/
 .env

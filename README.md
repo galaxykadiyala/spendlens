@@ -16,7 +16,7 @@ A dark, local dashboard with:
 - **Cards** — spend comparison, per-card category splits, editable card details (credit limit, annual fee, fee-waiver progress from trailing spend, points balance/expiry with ≤60-day warnings) and configurable reward rates
 - **Merchants** — top merchants by spend
 - **Rewards** — reward-point balances, trend, effective earn-rate per card, category optimizer, and a **“Which card should I use?”** picker that ranks cards for an amount + category by configured rates (observed statement rates fill gaps)
-- **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **auto-match refunds**, CSV export
+- **Transactions** — search/filter/sort (including by type: purchase/refund/cashback/fee/payment…), inline re-categorize, **exclude** rows from totals, **auto-match refunds**, CSV/JSON/statements export
 - **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review), multi-select bulk categorize, and corrections learn merchant rules (opt-out checkbox) that apply retroactively with the re-tagged count shown
 - **Rules** — edit/delete your categorization rules with match-count previews, and browse the built-in keyword rules (your rules always win)
 - **Insights** — red/amber/green spending alerts
@@ -297,6 +297,42 @@ for f in locked/*.pdf; do
 done
 ```
 
+## Export & backup
+
+Your data stays yours, in open formats. From the **Transactions** page
+(or the API directly):
+
+- **Export CSV** (`GET /api/export/csv`) — active transactions
+  (excluded rows omitted), for spreadsheets.
+- **Export JSON** (`GET /api/export/json`) — full-fidelity dump: every
+  transaction (excluded rows included and flagged), statement records,
+  and reward summaries, with export metadata and counts.
+- **Statements CSV** (`GET /api/export/statements.csv`) — one row per
+  statement: card, period, total/minimum due, due date, reconciliation
+  status.
+
+For a restorable backup of the whole database:
+
+```bash
+python backup_db.py              # -> data/backups/spendlens-<timestamp>.db
+python backup_db.py --keep 7     # also prune to the newest 7 backups
+python backup_db.py --out-dir ~/backups --db data/spendlens.db
+```
+
+`backup_db.py` uses SQLite's online backup API (consistent even while
+the backend is running), verifies the copy with `integrity_check`, and
+never overwrites an existing backup. The DB path defaults to `$DB_PATH`
+from `.env`, else `data/spendlens.db`. To restore, stop the backend and
+copy a backup over the live DB:
+
+```bash
+cp data/backups/spendlens-<timestamp>.db data/spendlens.db
+```
+
+Backups contain your full transaction history — keep them somewhere
+private (`data/backups/` is git-ignored). A cron/Task Scheduler entry
+running `python backup_db.py --keep 14` gives you rolling backups.
+
 ## CLI reference
 
 ```bash
@@ -309,6 +345,9 @@ python parse.py --folder ./data/statements --workers 8  # parallel parsing worke
 
 # Debug a single file without touching the DB:
 python -c "from backend.parser import test_parser; test_parser('data/statements/yourfile.pdf')"
+
+python backup_db.py                  # timestamped, verified DB backup
+python backup_db.py --keep 7         # backup + prune to newest 7
 ```
 
 ## API reference
@@ -341,6 +380,8 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | POST | `/api/transactions/auto-exclude-refunds` | Count refunds matched to original purchases (rows are not excluded; refunds net by type) |
 | POST | `/api/parse` | Re-parse the statements folder |
 | GET | `/api/export/csv` | Download active transactions as CSV |
+| GET | `/api/export/json` | Download full JSON export (all transactions incl. excluded, statements, reward summaries) |
+| GET | `/api/export/statements.csv` | Download statement records as CSV |
 
 ## Adding a new bank
 

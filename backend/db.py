@@ -773,9 +773,10 @@ def set_suggestion(txn_id, suggested_category, confidence):
 def get_review_queue():
     """Transactions needing review: Miscellaneous OR confidence < 0.7.
 
-    Only debits and refunds queue — payments, cashback, reversals, fees
-    and interest have fixed categories and never need review. Ordered by
-    amount DESC so the highest-impact items surface first.
+    Only debits queue — payments, refunds, cashback, reversals, fees
+    and interest never need a category prompt (a refund nets against
+    its purchase; a payment settles the bill). Ordered by amount DESC
+    so the highest-impact items surface first.
     """
     conn = connect()
     try:
@@ -784,7 +785,7 @@ def get_review_queue():
             "suggested_category, confidence, txn_type, is_credit "
             "FROM transactions "
             "WHERE excluded = 0 "
-            "AND COALESCE(txn_type, 'debit') IN ('debit', 'refund') "
+            "AND COALESCE(txn_type, 'debit') = 'debit' "
             "AND ( "
             "    (category IN ('Miscellaneous', 'Refunds') AND confidence < 1.0) "
             "    OR (confidence < 0.7 AND category NOT IN ('Miscellaneous', 'Refunds')) "
@@ -806,7 +807,7 @@ def low_confidence_transactions(threshold=0.0):
         cur = conn.execute(
             "SELECT id, description FROM transactions "
             "WHERE confidence <= ? AND excluded = 0 "
-            "AND COALESCE(txn_type, 'debit') IN ('debit', 'refund')",
+            "AND COALESCE(txn_type, 'debit') = 'debit'",
             (float(threshold),),
         )
         return [dict(r) for r in cur.fetchall()]

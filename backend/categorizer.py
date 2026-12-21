@@ -24,15 +24,16 @@ CATEGORY_RULES = {
     'Health & Wellness': ['kashayam ayurveda', 'body craft', 'chillchemy', 'o2 spa', 'vlcc', 'reboot', 'ultrahuman', 'sushrut ayurved', 'nutrition', 'tru native f&b private', 'razorpay*bright nutric', 'health and happine', 'happylab solutions pvt', 'traya health', 'herbs nutriproducts pr', 'rsp*fitshit health so', 'naturaltein lng privat', 'satiya nutraceutica', 'curefit', 'aeronutrix sports', 'avimee herbal private', 'helios lifestyle pvt l', 'herbaceous'],
     'Transport': ['uber', 'ola', 'parking', 'metro', 'cab', 'park plus', 'fastag', 'm s nexus hyderabad re 356', 'm s nexus hyderabad re', 'nexus koramangala', 'jsp auto core', 'rapido', 'namma metro', 'bmtc', 'best bus', 'dtc', 'irctc', 'redbus', 'abhibus', 'paytm travel', 'parkplus', 'valet', 'toll', 'nhai', 'fastag recharge'],
     'Travel': ['emirates', 'etihad', 'indigo', 'vistara', 'air india', 'spicejet', 'akasa air', 'oebb', 'wien ticket', 'jetpac', 'vfs global', 'mmt hotel', 'makemytrip', 'goibibo', 'cleartrip', 'yatra', 'redbus', 'flixbus', 'irctc', 'ixigo', 'easemytrip', 'agoda', 'booking.com', 'airbnb', 'oyo', 'treebo', 'fabhotels', 'mmt', 'happyeasygo', 'airasia', 'air india express', 'qatar airways', 'singapore airlines', 'lufthansa', 'british airways', 'klm', 'turkish airlines', 'sri lankan', 'thai airways', 'hotel', 'resort', 'visa fee', 'vfs'],
-    'Bills & Utilities': ['airtel', 'vodafone', 'vil pay', 'electricity', 'broadband', 'tata sky', 'cred', 'credpay', 'airtel in si', 'www airtel', 'spaybbps 9004201229 banga', 'bharat billpayment 512602431859', 'bharat billpayment 509706133632', 'bharat billpayment 503604408941', 'gateway security', 'bescom', 'tata power', 'adani electricity', 'mseb', 'mahadiscom', 'torrent power', 'bses', 'jio', 'bsnl', 'act fibernet', 'hathway', 'tataplay', 'tata play', 'dish tv', 'd2h', 'mahanagar gas', 'indraprastha gas', 'igl', 'adani gas', 'water board', 'bwssb', 'municipal', 'property tax', 'bbps', 'billdesk', 'electricity board', 'gas agency', 'indane', 'hp gas', 'bharat gas', 'vi recharge', 'jio recharge', 'airtel recharge', 'dth recharge', 'broadband bill'],
+    'Bills & Utilities': ['airtel', 'vodafone', 'vil pay', 'electricity', 'broadband', 'tata sky', 'cred', 'credpay', 'airtel in si', 'www airtel', 'spaybbps 9004201229 banga', 'bharat billpayment 512602431859', 'bharat billpayment 509706133632', 'bharat billpayment 503604408941', 'gateway security', 'bescom', 'tata power', 'adani electricity', 'mseb', 'mahadiscom', 'torrent power', 'bses', 'jio', 'bsnl', 'act fibernet', 'hathway', 'tataplay', 'tata play', 'dish tv', 'd2h', 'mahanagar gas', 'indraprastha gas', 'igl', 'adani gas', 'water board', 'bwssb', 'municipal', 'property tax', 'bbps', 'electricity board', 'gas agency', 'indane', 'hp gas', 'bharat gas', 'vi recharge', 'jio recharge', 'airtel recharge', 'dth recharge', 'broadband bill'],
     'Subscriptions': ['netflix', 'hotstar', 'spotify', 'amazon prime', 'mflxnl', 'dream11', 'dreampl', 'alleven', 'uni seo', 'directo', 'claude.ai', 'anthropic', 'openai *chatgpt subscr', 'openai', 'rechargevali', 'bundl technologiesbengaluru', 'rsp*eenadu television', 'googlecloud', 'ind*linkedin', 'upwork', 'emudhra', 'youtube premium', 'youtube', 'prime video', 'zee5', 'sonyliv', 'jiocinema', 'jio cinema', 'apple services', 'apple.com', 'icloud', 'google play', 'google storage', 'google one', 'microsoft', 'adobe', 'canva', 'notion', 'zoom', 'dropbox', 'github', 'chatgpt', 'claude', 'perplexity', 'audible', 'kindle unlimited', 'storytel', 'gaana', 'wynk', 'jiosaavn', 'hungama', 'disney', 'hbo', 'paramount', 'apple tv', 'apple music', 'mubi', 'curiosity'],
     'Personal Care': ['loreal', 'hair', 'salon', 'grooming', 'foxtale', 'tru derma pvt ltd', 'youstabengaluru', 'twistylocks', 'seoulskin', 'mytrident', 'minimalist', 'fsn ecommerce', 'urban company', 'urbanclap', 'yes madam', 'naturals salon', 'lakme salon', 'jawed habib', 'enrich salon', 'bodycraft', 'o2 spa', 'kaya clinic', 'skin clinic', 'derma', 'haircut'],
     'Household Help': ['urbanclap'],
     'Entertainment': ['movie', 'pvr', 'inox', 'district', 'game', 'grips go karting and b', 'viacom18 media private', 'paul john', 'bookmyshow', 'pvr inox', 'cinepolis', 'carnival cinemas', 'paytm insider', 'insider.in', 'ticketnew', 'district by zomato', 'steam', 'playstation', 'xbox', 'nintendo', 'epic games', 'roblox'],
     'Kids': ['firstcry', 'ignited brain', 'ms kids', 'cuddly', 'hopscotch', 'babyhug', 'mamy poko', 'pampers', 'huggies', 'hamleys', 'toys'],
-    'Insurance': ['acko', 'lic', 'insurance', 'star health', 'starhealth', 'pramerica', 'policybazaar', 'ditto insurance', 'digit insurance', 'go digit', 'bajaj allianz', 'hdfc ergo', 'icici lombard', 'niva bupa', 'care health', 'max life', 'hdfc life', 'sbi life', 'term insurance', 'health insurance'],
+    'Health Insurance': ['hdfc general', 'hdfc ergo', 'star health', 'starhealth', 'niva bupa', 'care health', 'health insurance', 'mediclaim'],
+    'Insurance': ['acko', 'lic', 'insurance', 'pramerica', 'policybazaar', 'ditto insurance', 'digit insurance', 'go digit', 'bajaj allianz', 'icici lombard', 'max life', 'hdfc life', 'sbi life', 'term insurance'],
     'Investments': ['nps trust', 'mutual fund', 'sip', 'groww', 'smallcase', 'npsitpl', 'zerodha', 'upstox', 'kuvera', 'coin by zerodha', 'nps', 'ppf', 'et money', 'paytm money', 'angel one', 'dhan', 'indmoney'],
-    'Rent': ['rentenpe', 'rentpe', 'nobroker', 'housing.com rent', 'magicbricks rent', 'rentomojo', 'furlenco', 'nestaway', 'stanza living', 'oyo life', 'colive', 'zolo'],
+    'Rent': ['redgirraffe', 'redgiraffe', 'red giraffe', 'rentenpe', 'rent en pe', 'rentpe', 'nobroker', 'no broker', 'housing.com rent', 'magicbricks rent', 'rentomojo', 'furlenco', 'nestaway', 'stanza living', 'oyo life', 'colive', 'zolo', 'house rent', 'rent payment', 'monthly rent', 'society maintenance', 'maintenance charges'],
     'Fees & Charges': ['joining fee', 'annual fee', 'igst', 'surcharge', 'fuel surcharge', 'forex markup', 'rent surcharge', 'igst @', 'forex mark-up fee retail dcc', 'redemption fee - cp002279270', 'processing fee #1965508', 'cbdt'],
     'Donations': ['bharat vikas parishad', 'impact guru'],
 }
@@ -278,10 +279,22 @@ def categorize(description):
         # DB may not be initialised yet during early parsing — fall through to rules.
         pass
 
+    # A rent-platform surcharge/fee row is a fee, not rent — check before
+    # the platform keywords in the Rent rules claim it.
+    if any("surcharge" in h for h in haystacks):
+        return {"category": "Fees & Charges", "confidence": 1.0}
+
     for category, keywords in CATEGORY_RULES.items():
         for kw in keywords:
             if any(kw in h for h in haystacks):
                 return {"category": category, "confidence": 1.0}
+
+    # BillDesk is a payment gateway, not a merchant: rows naming an
+    # underlying biller matched that biller's rule above (the gateway
+    # prefix is stripped during normalization); a bare BillDesk debit
+    # is a bill payment with no biller named.
+    if any("billdesk" in h or "bill desk" in h for h in haystacks):
+        return {"category": "Bills & Utilities", "confidence": 1.0}
     return {"category": DEFAULT_CATEGORY, "confidence": 0.0}
 
 

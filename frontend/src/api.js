@@ -94,7 +94,7 @@ export const CATEGORIES = [
   'Fuel', 'Groceries', 'Food Delivery', 'Food & Dining', 'Medical', 'Education',
   'Shopping', 'Jewellery', 'Health & Wellness', 'Transport', 'Travel', 'Bills & Utilities',
   'Subscriptions', 'Personal Care', 'Household Help', 'Entertainment', 'Kids',
-  'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'Refunds', 'Cashback',
+  'Health Insurance', 'Insurance', 'Investments', 'Rent', 'Fees & Charges', 'Refunds', 'Cashback',
   'Payments', 'Miscellaneous',
 ]
 

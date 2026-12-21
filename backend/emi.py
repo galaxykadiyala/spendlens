@@ -11,7 +11,13 @@ component label, an EMI/loan account reference, or instalment-debit
 wording). Rows with no section information (parsed before section
 tagging) fall back to those description heuristics, badge-only rows
 being merely *possible*. Amount size, repeated merchants and
-split-looking rows never qualify on their own. Plans are a
+split-looking rows never qualify on their own — recurring same-amount
+monthly payments are a rent/subscription pattern, not an EMI. Rent
+payments (rent platforms and rent/maintenance descriptors) are never
+EMIs outside a statement EMI section, however strong the description
+signals look: rent rows routinely carry an EMI badge plus a long
+payment reference, which otherwise reads as a loan account reference.
+Plans are a
 *derived view* over stored transactions — there
 is no separate ``emi_plans`` table to keep in sync, so exclusions and
 re-parses are reflected automatically.
@@ -78,6 +84,15 @@ _LOAN_REF_RE = re.compile(
     r"\b(?:EMI|LOAN)\b[^0-9]{0,16}\d{6,}\b"
     r"|\bLOAN\s*(?:A/C|AC|ACCOUNT|NO\.?|NUMBER)\b"
     r"|\b(?:MER|SMART)\s+EMI\b[^0-9]{0,16}\d{4,}\b", re.IGNORECASE)
+# "MER EMI" is statement wording for a merchant-EMI instalment debit —
+# explicit on its own, with or without a following reference number.
+_MERCHANT_EMI_RE = re.compile(r"\bMER\s+EMI\b", re.IGNORECASE)
+# "INT" rows are the interest component of an EMI, printed as their own
+# row (often just "INT <reference>"), not separate spend or a fee.
+_INT_ROW_RE = re.compile(
+    r"^\s*INT\b|\bINT\s+\d{4,}\b|\b(?:MER\s+)?EMI\s+INT\b|\bINT\s+EMI\b",
+    re.IGNORECASE)
+_REFERENCE_RE = re.compile(r"\b(\d{6,})\b")
 _DEBIT_WORDING_RE = re.compile(
     r"\b(?:EMI|INSTAL{1,2}MENT|INSTL)\s+(?:DEBIT|DEBITED|DUE|PAYMENT|PAID)\b"
     r"|\b(?:DEBIT|PAYMENT)\s+(?:OF|FOR|TOWARDS)\s+(?:EMI|INSTAL{1,2}MENT)\b",
@@ -87,6 +102,29 @@ _DEBIT_WORDING_RE = re.compile(
 _CONVERSION_RE = re.compile(
     r"\bEMI\s+CONVERSION\b|\bCONVERTED\s+TO\s+EMI\b"
     r"|\bCONVERSION\s+TO\s+EMI\b", re.IGNORECASE)
+# Rent payments: rent platforms and rent/maintenance descriptors. These
+# rows are large, monthly and same-amount, and banks often print an EMI
+# badge beside them; the platform's long payment reference then matches
+# the loan-reference signal. They are rent, not instalments — excluded
+# unless the statement itself prints the row in an EMI/loan section.
+_RENT_RE = re.compile(
+    r"red\s*gir+affe|no\s*broker|rent\s*en\s*pe|\brentpe\b"
+    r"|housing\.com[^\n]{0,20}\brent\b|\brent\b[^\n]{0,20}housing\.com"
+    r"|magicbricks[^\n]{0,20}\brent\b|\brent\b[^\n]{0,20}magicbricks"
+    r"|\bnestaway\b|\bstanza\s+living\b|\bcolive\b|\bzolo\b"
+    r"|\brentomojo\b|\bfurlenco\b"
+    r"|\bhouse\s+rent\b|\brent\s+payment\b|\bmonthly\s+rent\b"
+    r"|\brent\s+for\s+(?:the\s+)?(?:month|flat|house|apartment)\b"
+    r"|\bsociety\s+maintenance\b"
+    r"|\bmaintenance\s+(?:charges|charge|fee|payment)\b",
+    re.IGNORECASE)
+
+
+def is_rent_payment(text):
+    """True for rent-platform / rent / society-maintenance descriptors."""
+    return bool(_RENT_RE.search(text or ""))
+
+
 # Closing an EMI early: a real debit that ends the plan.
 _FORECLOSURE_RE = re.compile(
     r"\bFORECLOS|\bPREPAY|\bPRE-PAY|\b(?:EMI|LOAN)\s+CLOSURE\b",
@@ -161,8 +199,14 @@ def detect_emi(row):
     in_emi_section = section == "emi" or flag in (1, True, "1")
     known_non_emi = (section in ("transactions", "other")
                      or flag in (0, False, "0"))
+    if not in_emi_section and is_rent_payment(text):
+        # Rent is never an EMI on description signals alone — the EMI
+        # badge + payment reference on rent rows is a known false
+        # positive. Only the statement's own EMI section overrides.
+        return None
     has_token = bool(_EMI_RE.search(text) or _INSTALMENT_RE.search(text)
-                     or _FORECLOSURE_RE.search(text))
+                     or _FORECLOSURE_RE.search(text)
+                     or _INT_ROW_RE.search(text))
     if not has_token and not in_emi_section:
         return None
     if re.search(r"EMI\s+(?:CONVERSION\s+)?(?:FEE|CHARGE|PROCESSING)",
@@ -189,6 +233,10 @@ def detect_emi(row):
         signals.append("loan account reference")
     if _DEBIT_WORDING_RE.search(text):
         signals.append("instalment debit wording")
+    if _MERCHANT_EMI_RE.search(text):
+        signals.append("merchant EMI")
+    if _INT_ROW_RE.search(text):
+        signals.append("EMI interest")
     if _FORECLOSURE_RE.search(text):
         kind = "foreclosure"
         signals.append("foreclosure")
@@ -218,6 +266,9 @@ def detect_emi(row):
             component = "interest"
             break
 
+    if _INT_ROW_RE.search(text):
+        component = "interest"
+    reference_match = _REFERENCE_RE.search(text)
     merchant = _merchant_from(description) or _merchant_from(raw)
     return {
         "merchant": merchant or "Unknown",
@@ -228,6 +279,8 @@ def detect_emi(row):
         "kind": kind,
         "signals": signals,
         "section": section,
+        "reference": reference_match.group(1) if reference_match else None,
+        "interest_row": bool(_INT_ROW_RE.search(text)),
     }
 
 
@@ -302,10 +355,12 @@ def build_emi_plans(transactions, today=None, reviews=None):
     ``transactions`` are dicts as stored (date, description,
     raw_description, amount, card, is_credit, id). Excluded rows should be
     filtered by the caller, matching the other aggregates. ``reviews``
-    maps plan id -> "confirmed"/"dismissed" (persisted user decisions on
-    possible plans): confirmed possibles join ``plans``, dismissed ones
-    disappear entirely, unreviewed possibles stay in ``possible_plans``
-    and out of every summary figure.
+    maps plan id -> "confirmed"/"dismissed" (persisted user decisions):
+    confirmed possibles join ``plans``, dismissed plans — possible or
+    confirmed — disappear entirely, unreviewed possibles stay in
+    ``possible_plans`` and out of every summary figure. Plan ids derive
+    from card + merchant only, so a dismissal survives re-parses
+    (including ``--clear``, which keeps the reviews table).
     """
     reviews = reviews or {}
     today = today or date.today()
@@ -325,6 +380,42 @@ def build_emi_plans(transactions, today=None, reviews=None):
             continue
         groups.setdefault(key, {"merchant": meta["merchant"], "rows": []})
         groups[key]["rows"].append((row, meta))
+
+    # Orphan INT rows: interest components printed without a merchant
+    # name ("INT <reference>"), or under a name no instalment row uses.
+    # Attach each to its EMI plan — same card + same reference first,
+    # else the nearest instalment row on the same card within 40 days
+    # with a larger amount. An INT row with no matching plan is dropped
+    # here rather than becoming a plan of its own (it remains typed as
+    # interest in the spend totals).
+    orphan_keys = [key for key, group in groups.items()
+                   if all(m["interest_row"] for _, m in group["rows"])]
+    orphans = []
+    for key in orphan_keys:
+        orphans.extend((key[0], row, meta)
+                       for row, meta in groups.pop(key)["rows"])
+    for card, row, meta in orphans:
+        best_key, best_rank = None, None
+        for key, group in groups.items():
+            if key[0] != card:
+                continue
+            for other_row, other_meta in group["rows"]:
+                if other_meta["interest_row"]:
+                    continue
+                if meta["reference"] and \
+                        meta["reference"] == other_meta["reference"]:
+                    rank = (0, 0)
+                else:
+                    days = abs((date.fromisoformat(row["date"])
+                                - date.fromisoformat(other_row["date"])).days)
+                    if days > 40 or float(row.get("amount") or 0) >= \
+                            float(other_row.get("amount") or 0):
+                        continue
+                    rank = (1, days)
+                if best_rank is None or rank < best_rank:
+                    best_key, best_rank = key, rank
+        if best_key is not None:
+            groups[best_key]["rows"].append((row, meta))
 
     plans = []
     for (card, merchant_key), group in groups.items():
@@ -440,6 +531,15 @@ def build_emi_plans(transactions, today=None, reviews=None):
                 [r for r, _ in entries], monthly_amount, tenure, rows,
                 card, merchant_key, first_month),
         }
+        # Recurring same-amount monthly payments categorised as rent or
+        # subscriptions are not EMIs: a bare badge on such rows never
+        # promotes them, not even to Possible (a user-confirmed review
+        # still wins).
+        categories = {(r.get("category") or "").strip().lower()
+                      for r, _ in entries}
+        if (confidence == "possible" and plan["review"] != "confirmed"
+                and categories and categories <= {"rent", "subscriptions"}):
+            continue
         plans.append(plan)
 
     plans.sort(key=lambda p: (p["status"] == "completed", -p["monthly_amount"],

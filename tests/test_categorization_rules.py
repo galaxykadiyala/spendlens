@@ -204,3 +204,54 @@ def test_recategorize_learn_and_opt_out(client):
                          "pattern": None, "learned": False}
     rows, _ = db.query_transactions(category="Entertainment")
     assert len(rows) == 3  # 2 zeta + 1 eta; second eta untouched
+
+
+def test_health_insurance_descriptors():
+    for desc in ["HDFC GENERAL", "HDFC ERGO", "HDFC ERGO GENERAL INSURANCE",
+                 "RSP*HDFC ERGO BENGALURU IN", "STAR HEALTH INSURANCE"]:
+        assert categorizer.categorize(desc)["category"] == \
+            "Health Insurance", desc
+    # Life/general insurance stays in Insurance.
+    assert categorizer.categorize("HDFC LIFE")["category"] == "Insurance"
+
+
+def test_billdesk_categorization_by_biller():
+    # Underlying biller wins; bare BillDesk debit is a bill payment.
+    assert categorizer.categorize("BILLDESK BESCOM")["category"] == \
+        "Bills & Utilities"
+    assert categorizer.categorize("BILLDESK HDFC ERGO")["category"] == \
+        "Health Insurance"
+    assert categorizer.categorize("BILLDESK")["category"] == \
+        "Bills & Utilities"
+    assert categorizer.categorize("BILL DESK 123456")["category"] == \
+        "Bills & Utilities"
+
+
+def test_billdesk_payment_refund_typing():
+    from backend.txn_types import classify_transaction
+    assert classify_transaction("BILLDESK PAYMENT 123456",
+                                is_credit=True) == "payment"
+    assert classify_transaction("BILL DESK PYMT 123456",
+                                is_credit=True) == "payment"
+    assert classify_transaction("BILLDESK REFUND 123456",
+                                is_credit=True) == "refund"
+    assert classify_transaction("BILLDESK BESCOM") == "debit"
+
+
+def test_review_queue_debits_only(fresh_db):
+    # Payment/refund rows never prompt for a category, even when
+    # uncategorized; only debits queue.
+    rows = []
+    for desc, txn_type, is_credit in [
+            ("BILLDESK PAYMENT 123456", "payment", 1),
+            ("BILLDESK REFUND 123456", "refund", 1),
+            ("EXAMPLE STORE", "debit", 0)]:
+        row = _txn(desc)
+        row.update({"txn_type": txn_type, "is_credit": is_credit,
+                    "confidence": 0.0})
+        rows.append(row)
+    db.insert_transactions(rows)
+    queue = db.get_review_queue()
+    assert [r["description"] for r in queue] == ["EXAMPLE STORE"]
+    low = db.low_confidence_transactions()
+    assert [r["description"] for r in low] == ["EXAMPLE STORE"]

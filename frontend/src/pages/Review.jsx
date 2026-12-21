@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, formatRupee, CATEGORIES, plural } from '../api'
 import { PageHeader, Loading, ErrorState, inputClass, btnClass } from '../components/Common'
+import Icon from '../components/icons'
 
 export default function Review() {
   const [queue, setQueue] = useState([])
@@ -181,13 +182,16 @@ export default function Review() {
   // Empty / all-done state (only when nothing is left to review at all).
   if (total === 0 || pending.length === 0) {
     return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 text-center">
-        <div className="flex h-24 w-24 items-center justify-center rounded-full bg-green/15 text-5xl">
-          ✅
+      <>
+        <PageHeader title="Review Queue" />
+        <div className="surface mx-auto flex max-w-lg flex-col items-center gap-3 rounded-[22px] border border-green/30 bg-green/[0.06] px-6 py-10 text-center">
+          <span aria-hidden="true" className="flex h-16 w-16 items-center justify-center rounded-full bg-green/15 text-green">
+            <Icon name="check" className="h-8 w-8" />
+          </span>
+          <h2 className="text-xl font-bold tracking-tight text-text">All transactions categorized</h2>
+          <p className="text-sm text-muted">Nothing in the review queue. Nice work.</p>
         </div>
-        <h2 className="font-sora text-2xl font-bold text-green">All transactions categorized</h2>
-        <p className="font-data text-sm text-muted">Nothing in the review queue. Nice work.</p>
-      </div>
+      </>
     )
   }
 
@@ -212,7 +216,7 @@ export default function Review() {
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="h-2 w-full overflow-hidden rounded-full bg-border"
+          className="h-2 w-full overflow-hidden rounded-full bg-surface-2"
         >
           <div
             className="h-full rounded-full bg-green transition-all duration-300"

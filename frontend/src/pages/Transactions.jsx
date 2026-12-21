@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   api, formatINR, formatRupee, formatSignedRupee, signedAmount,
-  txnType, txnTypeLabel, TXN_TYPES, colorFor, CATEGORIES, formatMonth, plural,
+  txnType, txnTypeLabel, TXN_TYPES, colorFor, CATEGORIES, formatMonth, formatDate, plural,
 } from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState,
-  inputClass, btnClass, thClass, tdClass, rowClass,
+  inputClass, btnClass, CategoryBadge,
 } from '../components/Common'
+import { Avatar, Stagger } from '../components/ui'
+import Icon from '../components/icons'
 
 export default function Transactions() {
   const [data, setData] = useState({ transactions: [], total: 0, pages: 1 })
@@ -123,52 +125,74 @@ export default function Transactions() {
     })
   }
 
-  const Th = ({ label, k, right }) => (
-    <th
-      scope="col"
-      aria-sort={sort === k ? (dir === 'ASC' ? 'ascending' : 'descending') : undefined}
-      className={`${thClass} ${right ? 'text-right' : 'text-left'}`}
-    >
-      <button
-        type="button"
-        onClick={() => toggleSort(k)}
-        aria-label={`Sort by ${label}`}
-        className={`inline-flex items-center gap-1 transition-colors hover:text-text ${sort === k ? 'text-accent' : ''}`}
-      >
-        {label}
-        <span aria-hidden="true" className="text-[9px]">
-          {sort === k ? (dir === 'ASC' ? '▲' : '▼') : '↕'}
-        </span>
-      </button>
-    </th>
-  )
+  const sortOptions = [
+    ['date', 'Date'],
+    ['amount', 'Amount'],
+    ['description', 'Name'],
+    ['card', 'Card'],
+    ['txn_type', 'Type'],
+  ]
+
+  // Group the page into a day-by-day feed (order follows the sort).
+  const groups = useMemo(() => {
+    const out = []
+    const byDay = new Map()
+    for (const t of data.transactions) {
+      const day = t.date || 'Unknown date'
+      if (!byDay.has(day)) {
+        const group = { day, items: [], total: 0 }
+        byDay.set(day, group)
+        out.push(group)
+      }
+      const group = byDay.get(day)
+      group.items.push(t)
+      if (!t.excluded) group.total += signedAmount(t)
+    }
+    return out
+  }, [data.transactions])
+
+  const dayLabel = (day) => {
+    const today = new Date()
+    const iso = (d) => d.toISOString().slice(0, 10)
+    const yesterday = new Date(today)
+    yesterday.setDate(today.getDate() - 1)
+    if (day === iso(today)) return 'Today'
+    if (day === iso(yesterday)) return 'Yesterday'
+    return formatDate(day)
+  }
 
   return (
     <>
-      <PageHeader title="Transactions" subtitle={`${plural(data.total, 'transaction')} matching`}>
+      <PageHeader
+        title="Transactions"
+        meta={[
+          <span key="total"><strong>{plural(data.total, 'transaction')}</strong> matching</span>,
+          <span key="page">page {formatINR(page)} of {formatINR(data.pages)}</span>,
+        ]}
+      >
         <button type="button" onClick={onAutoMatch} className={btnClass}>
-⟲ Match refunds
+Match refunds
         </button>
         <a
           href={api.exportCsvUrl()}
           className={`${btnClass} border-accent/40 text-accent hover:border-accent/60 hover:text-accent`}
           title="Active transactions as CSV"
         >
-          ⬇ Export CSV
+          Export CSV
         </a>
         <a
           href={api.exportJsonUrl()}
           className={btnClass}
           title="Full export: all transactions (incl. excluded), statements, rewards"
         >
-          ⬇ Export JSON
+          Export JSON
         </a>
         <a
           href={api.exportStatementsCsvUrl()}
           className={btnClass}
           title="Statement records (totals, due dates, reconciliation) as CSV"
         >
-          ⬇ Statements CSV
+          Statements CSV
         </a>
       </PageHeader>
 
@@ -248,83 +272,106 @@ export default function Transactions() {
         </div>
       </Card>
 
-      <Card>
-        {loading ? (
-          <Loading />
-        ) : error ? (
-          <ErrorState message={error} onRetry={load} />
-        ) : data.transactions.length === 0 ? (
-          <EmptyState message="No transactions match these filters." />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] border-collapse">
-              <caption className="sr-only">Transactions matching the current filters</caption>
-              <thead>
-                <tr className="border-b border-border">
-                  <Th label="Date" k="date" />
-                  <Th label="Description" k="description" />
-                  <Th label="Type" k="txn_type" />
-                  <Th label="Amount" k="amount" right />
-                  <Th label="Card" k="card" />
-                  <th scope="col" className={`${thClass} text-left`}>Category</th>
-                  <th scope="col" className={`${thClass} text-center`}>Excl</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.transactions.map((t) => {
+      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Sort transactions">
+        <span className="mr-1 text-[13px] font-medium text-muted">Sort</span>
+        {sortOptions.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={sort === key}
+            onClick={() => toggleSort(key)}
+            className={`pill transition-colors ${
+              sort === key ? 'border-accent/50 bg-accent/12 font-semibold text-accent' : 'hover:text-text'
+            }`}
+          >
+            {label}
+            {sort === key && (
+              <Icon name={dir === 'ASC' ? 'arrowUp' : 'arrowDown'} className="h-3.5 w-3.5" />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <Loading />
+      ) : error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : data.transactions.length === 0 ? (
+        <EmptyState
+          title="No matches"
+          message="No transactions match these filters. Try widening the search or clearing a filter."
+          showCommand={false}
+        />
+      ) : (
+        <div className="space-y-6">
+          {groups.map((group, gi) => (
+            <section key={group.day} aria-label={`Transactions on ${dayLabel(group.day)}`}>
+              <div className="mb-2 flex items-baseline justify-between px-1">
+                <h2 className="text-sm font-bold tracking-tight text-text">
+                  {dayLabel(group.day)}
+                  <span className="ml-2 font-medium text-faint">{plural(group.items.length, 'transaction')}</span>
+                </h2>
+                <span className={`font-data text-sm font-semibold ${group.total < 0 ? 'text-green' : 'text-muted'}`}>
+                  {group.total < 0 ? '−' : ''}{formatRupee(Math.abs(group.total))}
+                </span>
+              </div>
+              <div className="surface overflow-hidden rounded-[22px] border border-border/70">
+                {group.items.map((t, i) => {
                   const ex = !!t.excluded
+                  const credit = signedAmount(t) < 0
                   return (
-                  <tr
-                    key={t.id}
-                    className={`${rowClass} ${ex ? 'opacity-50 line-through' : ''}`}
-                  >
-                    <td className={`${tdClass} whitespace-nowrap text-left text-muted`}>{t.date}</td>
-                    <td className={`${tdClass} text-left font-sora text-text`}>{t.description}</td>
-                    <td className={`${tdClass} whitespace-nowrap text-left`}>
-                      <span className={`rounded-full border px-2 py-0.5 font-sora text-[11px] ${
-                        signedAmount(t) < 0
-                          ? 'border-green/40 bg-green/10 text-green'
-                          : txnType(t) === 'payment'
-                            ? 'border-border bg-surface/60 text-muted'
-                            : 'border-border bg-surface/60 text-text'
-                      }`}>
-                        {txnTypeLabel(t)}
-                      </span>
-                    </td>
-                    <td className={`${tdClass} whitespace-nowrap text-right font-medium ${signedAmount(t) < 0 ? 'text-green' : 'text-text'}`}>{formatSignedRupee(t)}</td>
-                    <td className={`${tdClass} text-left text-muted`}>{t.card}</td>
-                    <td className={`${tdClass} text-left`}>
-                      <select
-                        value={CATEGORIES.includes(t.category) ? t.category : 'Miscellaneous'}
-                        onChange={(e) => onRecategorize(t.id, e.target.value)}
-                        aria-label={`Category for ${t.description}`}
-                        className="rounded-lg border border-border bg-bg/70 px-2 py-1 font-sora text-xs no-underline transition-colors hover:border-faint/60"
-                        style={{ color: colorFor(t.category) }}
+                    <Stagger key={t.id} index={Math.min(gi * 2 + i, 10)}>
+                      <div
+                        className={`flex items-center gap-3 border-b border-border/50 px-4 py-3 transition-colors last:border-0 hover:bg-surface/60 ${
+                          ex ? 'opacity-50' : ''
+                        }`}
                       >
-                        {CATEGORIES.map((c) => (<option key={c} value={c}>{c}</option>))}
-                      </select>
-                    </td>
-                    <td className={`${tdClass} text-center`}>
-                      <button
-                        type="button"
-                        onClick={() => onToggleExclude(t)}
-                        aria-pressed={ex}
-                        aria-label={ex ? 'Excluded from totals; activate to include' : 'Exclude from totals'}
-                        title={ex ? 'Excluded — click to include' : 'Click to exclude from totals'}
-                        className={`rounded-full px-1 text-base leading-none transition-colors ${ex ? 'text-red' : 'text-faint hover:text-text'}`}
-                      >
-                        {ex ? '●' : '○'}
-                      </button>
-                    </td>
-                  </tr>
+                        <Avatar name={t.description || t.category} size={42} />
+                        <div className="min-w-0 flex-1">
+                          <p className={`truncate text-sm font-semibold text-text ${ex ? 'line-through' : ''}`}>
+                            {t.description}
+                          </p>
+                          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-faint">
+                            <span>{t.card}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className={credit ? 'font-medium text-green' : ''}>{txnTypeLabel(t)}</span>
+                          </p>
+                        </div>
+                        <div className="hidden shrink-0 sm:block">
+                          <CategoryBadge category={t.category} color={colorFor(t.category)} />
+                        </div>
+                        <select
+                          value={CATEGORIES.includes(t.category) ? t.category : 'Miscellaneous'}
+                          onChange={(e) => onRecategorize(t.id, e.target.value)}
+                          aria-label={`Category for ${t.description}`}
+                          className="hidden w-36 shrink-0 rounded-[10px] border border-border bg-input px-2 py-1.5 text-[12.5px] font-medium text-text md:block"
+                        >
+                          {CATEGORIES.map((c) => (<option key={c} value={c}>{c}</option>))}
+                        </select>
+                        <p className={`font-data w-24 shrink-0 text-right text-[15px] font-bold tracking-tight ${credit ? 'text-green' : 'text-text'}`}>
+                          {formatSignedRupee(t)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => onToggleExclude(t)}
+                          aria-pressed={ex}
+                          aria-label={ex ? 'Excluded from totals; activate to include' : 'Exclude from totals'}
+                          title={ex ? 'Excluded — click to include' : 'Click to exclude from totals'}
+                          className={`shrink-0 rounded-full p-1.5 transition-colors ${ex ? 'text-red' : 'text-faint hover:bg-surface hover:text-text'}`}
+                        >
+                          <Icon name={ex ? 'close' : 'check'} className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </Stagger>
                   )
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
 
-        {data.pages > 1 && (
+      {data.pages > 1 && (
           <div className="mt-4 flex items-center justify-between font-data text-sm text-muted">
             <button
               type="button"
@@ -332,7 +379,7 @@ export default function Transactions() {
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className={btnClass}
             >
-              ← Prev
+              Prev
             </button>
             <span>
               Page {formatINR(page)} / {formatINR(data.pages)}
@@ -343,11 +390,10 @@ export default function Transactions() {
               onClick={() => setPage((p) => Math.min(data.pages, p + 1))}
               className={btnClass}
             >
-              Next →
+              Next
             </button>
-          </div>
-        )}
-      </Card>
+        </div>
+      )}
     </>
   )
 }

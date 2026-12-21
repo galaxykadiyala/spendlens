@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, plural } from '../api'
 import { PageHeader, Loading, EmptyState, ErrorState, InsightCard } from '../components/Common'
+import { Stagger } from '../components/ui'
 
 export default function Insights() {
   const [insights, setInsights] = useState([])
@@ -33,14 +34,20 @@ export default function Insights() {
     <>
       <PageHeader
         title="Insights"
-        subtitle={`${plural(counts.red, 'alert')} · ${counts.amber} watch · ${counts.green} good`}
+        meta={[
+          <span key="alerts"><strong>{plural(counts.red, 'alert')}</strong></span>,
+          <span key="watch">{counts.amber} to watch</span>,
+          <span key="good">{counts.green} looking good</span>,
+        ]}
       />
       {insights.length === 0 ? (
         <EmptyState message="No insights yet. Parse statements to generate insights." />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {insights.map((ins, i) => (
-            <InsightCard key={i} insight={ins} />
+            <Stagger key={i} index={i} className="h-full">
+              <InsightCard insight={ins} />
+            </Stagger>
           ))}
         </div>
       )}

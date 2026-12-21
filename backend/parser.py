@@ -2308,6 +2308,8 @@ def build_statement_record(summary, transactions, card=None, source_file=None,
         "parsed_fees": round(totals["fees"], 2),
         "parsed_interest": round(totals["interest"], 2),
         "parsed_payments": round(totals["payments"], 2),
+        "parsed_unmatched_credits": round(
+            totals.get("unmatched_credits", 0.0), 2),
         "parsed_net_spend": round(totals["net_spend"], 2),
         "parsed_net_cost": parsed_total,
         "txn_count": len(txns),
@@ -2475,9 +2477,10 @@ def detect_and_parse(pdf_path):
             category, confidence = "Fees & Charges", 1.0
         elif txn_type == "reversal" and confidence == 0.0:
             category, confidence = "Refunds", 1.0
-        elif txn_type == "refund" and confidence == 0.0:
-            # Unmatched merchant credit: its own bucket until aggregation
-            # matches it to the original purchase category.
+        elif txn_type in ("refund", "unmatched_credit") and confidence == 0.0:
+            # Merchant credit: its own bucket until aggregation matches
+            # it to the original purchase category. Unmatched credits
+            # do not net against spend pending that match/review.
             category, confidence = "Refunds", 0.0
         txns.append({
             "date": r["date"],

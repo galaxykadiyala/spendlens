@@ -44,7 +44,11 @@ except Exception:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from backend import db, parser, ai, categorizer  # noqa: E402
-from backend.txn_types import aggregate as aggregate_types  # noqa: E402
+from backend.txn_types import (  # noqa: E402
+    aggregate as aggregate_types,
+    annotate_credit_types,
+    normalize_type,
+)
 
 VERSION = "1.1"
 
@@ -244,6 +248,49 @@ def print_summary(results, skipped_db, skipped_files, total_new, rewards_stored=
                 f"fees+interest ₹{totals['fees'] + totals['interest']:>8,.0f}   "
                 f"payments ₹{totals['payments']:>10,.0f}"
             )
+
+    # Credit audit: refunds netted vs payments/unmatched excluded, per
+    # month, plus the largest unmatched credits needing review. A
+    # refunds-netted figure close to payments-excluded is the smell
+    # that bill payments are being typed as refunds.
+    if ok:
+        audit_rows = annotate_credit_types(
+            [t for _, res in ok for t in _result_txns(res)])
+        by_month = {}
+        for t in audit_rows:
+            month = (t.get("date") or "")[:7]
+            if not month:
+                continue
+            row = by_month.setdefault(month, [0.0, 0.0, 0.0, 0])
+            amount = abs(float(t.get("amount") or 0))
+            txn_type = normalize_type(t)
+            if txn_type == "refund":
+                row[0] += amount
+            elif txn_type == "payment":
+                row[1] += amount
+            elif txn_type == "unmatched_credit":
+                row[2] += amount
+                row[3] += 1
+        if by_month:
+            print("\nCredit audit (refunds netted | payments excluded | "
+                  "unmatched credits excluded):")
+            for month in sorted(by_month):
+                refunds, payments, unmatched, count = by_month[month]
+                print(f"  {month}  refunds -₹{refunds:>10,.0f}   "
+                      f"payments ₹{payments:>10,.0f}   "
+                      f"unmatched ₹{unmatched:>10,.0f} ({count})")
+        largest = sorted(
+            (t for t in audit_rows
+             if normalize_type(t) == "unmatched_credit"),
+            key=lambda t: abs(float(t.get("amount") or 0)),
+            reverse=True)[:10]
+        if largest:
+            print("\n⚠  Largest unmatched credits (excluded from net "
+                  "spend — review):")
+            for t in largest:
+                print(f"   {t.get('date')}  {t.get('card')}  "
+                      f"₹{abs(float(t.get('amount') or 0)):,.0f}  "
+                      f"{t.get('description')}")
 
     # Date range across everything parsed this run.
     all_dates = [t["date"] for _, res in ok for t in _result_txns(res) if t.get("date")]

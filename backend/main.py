@@ -154,6 +154,33 @@ def _refunds_by(transactions, key_fn):
 
 
 
+def _credit_audit_by_month(transactions):
+    """Per month: refunds netted vs payments/unmatched excluded."""
+    out = {}
+    for t in transactions:
+        month = _month_of(t.get("date"))
+        if not month:
+            continue
+        row = out.setdefault(month, {
+            "refunds_netted": 0.0, "payments_excluded": 0.0,
+            "unmatched_credits": 0.0, "unmatched_credit_count": 0,
+        })
+        amount = abs(t.get("amount") or 0)
+        txn_type = normalize_type(t)
+        if txn_type == "refund":
+            row["refunds_netted"] += amount
+        elif txn_type == "payment":
+            row["payments_excluded"] += amount
+        elif txn_type == "unmatched_credit":
+            row["unmatched_credits"] += amount
+            row["unmatched_credit_count"] += 1
+    return {
+        month: {k: (_round(v) if isinstance(v, float) else v)
+                for k, v in row.items()}
+        for month, row in sorted(out.items())
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
@@ -186,6 +213,21 @@ def get_summary():
         "fees_total": _round(totals["fees"]),
         "interest_total": _round(totals["interest"]),
         "payments_total": _round(totals["payments"]),
+        "unmatched_credits_total": _round(totals.get("unmatched_credits", 0.0)),
+        "unmatched_credit_count": totals.get("unmatched_credit_count", 0),
+        "unmatched_credits": [
+            {
+                "id": t.get("id"), "date": t.get("date"),
+                "description": t.get("description"),
+                "amount": _round(abs(t.get("amount") or 0)),
+                "card": t.get("card"),
+            }
+            for t in sorted(
+                (t for t in txns
+                 if normalize_type(t) == "unmatched_credit"),
+                key=lambda t: abs(t.get("amount") or 0), reverse=True)[:20]
+        ],
+        "credit_audit_by_month": _credit_audit_by_month(txns),
         "net_cost": _round(totals["net_cost"]),
         "breakdown": _rounded_totals(totals),
         "refunds_by_month": _refunds_by(txns, lambda t: _month_of(t.get("date"))),
@@ -236,11 +278,16 @@ def get_transactions(
         excluded=excluded, include_excluded=(excluded is None),
         txn_type=txn_type,
     )
+    annotated = {t.get("id"): t for t in db.all_transactions(
+        include_excluded=True)}
     for row in rows:
-        row["txn_type"] = normalize_type(row)
+        full = annotated.get(row.get("id"), row)
+        row["effective_txn_type"] = full.get("effective_txn_type")
+        row["refund_matched"] = bool(full.get("refund_matched"))
+        row["txn_type"] = normalize_type(full)
         row["is_credit"] = row["txn_type"] in (
-            "refund", "cashback", "reversal", "payment")
-        row["signed_amount"] = _round(spend_contribution(row))
+            "refund", "cashback", "reversal", "payment", "unmatched_credit")
+        row["signed_amount"] = _round(spend_contribution(full))
     return {
         "transactions": rows,
         "total": total,
@@ -290,7 +337,7 @@ def get_categories():
         txns, lambda t: category_by_id.get(t.get("id")) or "Miscellaneous")
     unmatched_refunds = defaultdict(float)
     for t in txns:
-        if normalize_type(t) == "refund" and t.get("id") not in matched_refunds:
+        if normalize_type(t) == "unmatched_credit":
             unmatched_refunds[category_by_id.get(t.get("id")) or "Refunds"] += abs(t.get("amount") or 0)
 
     result = []
@@ -319,6 +366,7 @@ def get_categories():
             "fees": _round(cat_totals["fees"]),
             "interest": _round(cat_totals["interest"]),
             "payments": _round(cat_totals["payments"]),
+            "unmatched_credits": _round(cat_totals.get("unmatched_credits", 0.0)),
             "net_cost": _round(cat_totals["net_cost"]),
             "refund_unmatched": _round(unmatched_refunds.get(cat, 0.0)),
             "count": cat_totals["count"],
@@ -342,7 +390,7 @@ def get_monthly():
     )
     unmatched = defaultdict(float)
     for t in txns:
-        if normalize_type(t) == "refund" and t.get("id") not in matched_refunds:
+        if normalize_type(t) == "unmatched_credit":
             key = (_month_of(t.get("date")),
                    category_by_id.get(t.get("id")) or "Refunds")
             unmatched[key] += abs(t.get("amount") or 0)
@@ -361,6 +409,7 @@ def get_monthly():
             "fees": _round(cat_totals["fees"]),
             "interest": _round(cat_totals["interest"]),
             "payments": _round(cat_totals["payments"]),
+            "unmatched_credits": _round(cat_totals.get("unmatched_credits", 0.0)),
             "net_cost": _round(cat_totals["net_cost"]),
             "refund_unmatched": _round(unmatched.get((month, cat), 0.0)),
             "count": cat_totals["count"],
@@ -506,7 +555,7 @@ def get_cards():
             ]
             for field in ("net_spend", "gross_spend", "refunds", "cashback",
                           "reversals", "credits", "fees", "interest",
-                          "payments", "net_cost"):
+                          "payments", "unmatched_credits", "net_cost"):
                 entry[field] = _round(ct[field])
             entry["total"] = entry["net_spend"]
             entry["total_spend"] = entry["net_spend"]
@@ -1229,7 +1278,8 @@ def export_csv():
         row = dict(t)
         row["txn_type"] = normalize_type(t)
         row["is_credit"] = 1 if row["txn_type"] in (
-            "refund", "cashback", "reversal", "payment") else 0
+            "refund", "cashback", "reversal", "payment",
+            "unmatched_credit") else 0
         row["signed_amount"] = _round(spend_contribution(t))
         txns.append(row)
     return _csv_response(txns, _TRANSACTION_EXPORT_FIELDS,

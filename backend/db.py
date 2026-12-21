@@ -12,11 +12,17 @@ from datetime import date, datetime, timedelta
 
 try:
     from backend.txn_types import (
+        aggregate as aggregate_types,
+        annotate_credit_types,
         classify_transaction, is_credit_type, is_payment_like, normalize_type,
+        spend_contribution,
     )
 except ImportError:  # running from inside backend/
     from txn_types import (
+        aggregate as aggregate_types,
+        annotate_credit_types,
         classify_transaction, is_credit_type, is_payment_like, normalize_type,
+        spend_contribution,
     )
 
 try:
@@ -254,17 +260,19 @@ def _normalize_merchant(description):
 
 def fingerprint_base(row):
     """Hash of the identity fields: date | amount (2dp) | normalized
-    description | card | txn_type. Type is part of identity: a purchase
-    and its refund share every other field but must both survive, while a
-    re-parse after the credits upgrade adds the refund without
-    duplicating the debit."""
+    description | card | type class. Direction is part of identity: a
+    purchase and its refund share every other field but must both
+    survive. Refund / unmatched-credit / payment share one identity
+    class, so reclassifying a generic credit (the refund-vs-payment
+    guard) never duplicates it on re-parse."""
     amount = abs(float(row.get("amount", 0) or 0))
     identity = "|".join([
         str(row.get("date") or ""),
         f"{amount:.2f}",
         _normalize_merchant(row.get("description") or "").lower(),
         str(row.get("card") or "").strip().lower(),
-        normalize_type(row),
+        ("credit" if normalize_type(row) in
+         ("refund", "unmatched_credit", "payment") else normalize_type(row)),
     ])
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
@@ -416,6 +424,27 @@ def _recompute_fingerprints(conn, preserve_group_counts):
     return len(rows)
 
 
+def _reclassify_generic_refunds(conn):
+    """Schema v3: stored generic "refund" rows get the guard treatment.
+
+    Explicit refunds stay refunds; payment-channel credits become
+    payments; other unexplained credits become unmatched credits
+    (promoted back to refund at read time only when matched to an
+    original debit).
+    """
+    rows = conn.execute(
+        "SELECT id, description FROM transactions "
+        "WHERE txn_type IN ('refund', 'unmatched_credit') ORDER BY id"
+    ).fetchall()
+    for r in rows:
+        txn_type = classify_transaction(r["description"] or "", True)
+        conn.execute(
+            "UPDATE transactions SET txn_type = ?, is_credit = 1 WHERE id = ?",
+            (txn_type, r["id"]),
+        )
+    return len(rows)
+
+
 def init_db():
     """Create tables/indexes if missing, migrate older DBs, seed default settings.
 
@@ -444,11 +473,15 @@ def init_db():
             _classify_existing_rows(conn)
             _recompute_fingerprints(conn, preserve_group_counts=had_fingerprints)
             _dedupe_existing(conn)
-            conn.execute("PRAGMA user_version = 2")
         else:
             _fill_missing_types(conn)
             _backfill_fingerprints(conn)
             _dedupe_existing(conn)
+        if pre_version < 3:
+            _reclassify_generic_refunds(conn)
+            _recompute_fingerprints(conn, preserve_group_counts=True)
+            _dedupe_existing(conn)
+            conn.execute("PRAGMA user_version = 3")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_txn_fingerprint "
             "ON transactions(fingerprint) WHERE fingerprint != ''"
@@ -892,7 +925,9 @@ def all_transactions(include_excluded=False):
     """
     rows, _ = query_transactions(order_by="date", order_dir="ASC",
                                  include_excluded=include_excluded)
-    return rows
+    # Resolve refund/payment/unmatched over the full set so every
+    # aggregate slice nets only explicit or debit-matched refunds.
+    return annotate_credit_types(rows)
 
 
 def toggle_excluded(txn_id, excluded):
@@ -910,58 +945,18 @@ def toggle_excluded(txn_id, excluded):
 
 
 def auto_match_refunds():
-    """Count refund rows matched to an original purchase.
+    """Count credit rows matched to an original purchase.
 
-    A match is a refund and an earlier (or same-day) debit with the same
-    normalized merchant, amount and card, within 180 days. Matching is
-    used for category netting in aggregation; rows are NOT excluded —
-    refunds already net against spend by type, so excluding both sides
-    would only hide gross/refund totals. Returns the number of pairs.
+    A match is a generic credit and an earlier (or same-day) debit with
+    the same normalized merchant, amount and card, within 180 days.
+    Matching promotes the credit to a netting refund; unmatched credits
+    stay excluded from net spend. Rows are NOT excluded. Returns the
+    number of pairs.
     """
-    conn = connect()
-    try:
-        rows = [dict(r) for r in conn.execute(
-            "SELECT id, date, description, amount, card, txn_type, is_credit "
-            "FROM transactions WHERE excluded = 0 ORDER BY date, id"
-        ).fetchall()]
-    finally:
-        conn.close()
-
-    def _d(value):
-        try:
-            return datetime.strptime(value, "%Y-%m-%d")
-        except (TypeError, ValueError):
-            return None
-
-    debits = {}
-    for r in rows:
-        if normalize_type(r) == "debit":
-            key = (r.get("card"), round(abs(r.get("amount") or 0), 2),
-                   _normalize_merchant(r.get("description") or "").lower())
-            debits.setdefault(key, []).append(r)
-
-    pairs = 0
-    used = set()
-    for r in rows:
-        if normalize_type(r) != "refund":
-            continue
-        key = (r.get("card"), round(abs(r.get("amount") or 0), 2),
-               _normalize_merchant(r.get("description") or "").lower())
-        refund_date = _d(r.get("date"))
-        for debit in debits.get(key, []):
-            if debit["id"] in used:
-                continue
-            debit_date = _d(debit.get("date"))
-            if refund_date and debit_date and 0 <= (refund_date - debit_date).days <= 180:
-                used.add(debit["id"])
-                pairs += 1
-                break
-    return pairs
+    rows = annotate_credit_types(all_transactions())
+    return sum(1 for r in rows if r.get("refund_matched"))
 
 
-# --------------------------------------------------------------------------- #
-# Reward points
-# --------------------------------------------------------------------------- #
 def insert_reward_summary(card, month, data, source_file=None):
     """Upsert one card+month reward summary. `data` is the rewards dict."""
     conn = connect()
@@ -1600,29 +1595,21 @@ def _enrich_card(conn, row, today):
     """Attach spend, waiver progress, points and rate detail to a card row."""
     card = dict(row)
     name = card["name"]
-    # Net spend: debits minus refund/cashback/reversal credits; fees,
-    # interest and payments are not purchase spend.
-    agg = conn.execute(
-        "SELECT COALESCE(SUM(CASE "
-        "WHEN COALESCE(txn_type, 'debit') = 'debit' THEN amount "
-        "WHEN txn_type IN ('refund', 'cashback', 'reversal') THEN -amount "
-        "ELSE 0 END), 0) AS total, COUNT(*) AS n "
-        "FROM transactions WHERE card = ? AND excluded = 0",
-        (name,),
-    ).fetchone()
-    card["total_spend"] = round(float(agg["total"] or 0), 2)
-    card["transaction_count"] = int(agg["n"] or 0)
+    # Net spend: debits minus explicit/matched refunds, cashback and
+    # reversals; payments and unmatched credits never net. Computed in
+    # Python over annotated rows so the refund guard applies here too.
+    card_rows = [r for r in all_transactions() if r.get("card") == name]
+    totals = aggregate_types(card_rows)
+    card["total_spend"] = round(totals["net_spend"], 2)
+    card["transaction_count"] = totals["count"]
+    cat_totals = {}
+    for r in card_rows:
+        cat = r.get("category") or "Miscellaneous"
+        cat_totals[cat] = cat_totals.get(cat, 0.0) + spend_contribution(r)
     card["categories"] = [
-        {"category": r["category"] or "Miscellaneous",
-         "total": round(float(r["total"] or 0), 2)}
-        for r in conn.execute(
-            "SELECT category, SUM(CASE "
-            "WHEN COALESCE(txn_type, 'debit') = 'debit' THEN amount "
-            "WHEN txn_type IN ('refund', 'cashback', 'reversal') "
-            "THEN -amount ELSE 0 END) AS total FROM transactions "
-            "WHERE card = ? AND excluded = 0 GROUP BY category "
-            "ORDER BY total DESC", (name,),
-        ).fetchall()
+        {"category": cat, "total": round(total, 2)}
+        for cat, total in sorted(cat_totals.items(),
+                                 key=lambda kv: kv[1], reverse=True)
     ]
 
     # Points: the manually configured balance wins; otherwise fall back to

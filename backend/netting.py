@@ -3,68 +3,54 @@
 A refund matched to its original purchase (same card, normalized
 merchant and amount, debit within the previous 180 days) nets in the
 purchase's category instead of sitting in a generic "Refunds" bucket.
-Unmatched refunds keep their own category (usually "Refunds").
+Only explicit or matched refunds net at all: payment-channel credits
+are payments, and other unmatched credits are excluded from net spend
+pending review (see ``backend.txn_types.annotate_credit_types``).
 
 This lives outside ``backend.main`` so non-HTTP code (the month-end
 report CLI, budget progress) applies exactly the same netting as the
 dashboard aggregates.
 """
 
-from collections import defaultdict
-from datetime import datetime
-
 try:
     from backend import categorizer
-    from backend.txn_types import normalize_type
+    from backend.txn_types import annotate_credit_types, normalize_type
 except ImportError:  # running from inside backend/
     import categorizer
-    from txn_types import normalize_type
+    from txn_types import annotate_credit_types, normalize_type
 
 
-def _parse_date(value):
-    try:
-        return datetime.strptime(value, "%Y-%m-%d")
-    except (TypeError, ValueError):
-        return None
+def annotate_transactions(transactions):
+    """Copies with effective credit types resolved over the full set."""
+    return annotate_credit_types(
+        transactions,
+        merchant_key=lambda d: categorizer.normalize_merchant(d or ""),
+    )
 
 
 def effective_categories(transactions):
     """Map transaction id -> category used for netting.
 
-    Returns ``(category_by_id, matched_refund_ids)``.
+    Returns ``(category_by_id, matched_refund_ids)``. ``transactions``
+    should already be annotated (see :func:`annotate_transactions`);
+    unannotated rows are annotated here first.
     """
+    if any(not t.get("effective_txn_type") for t in transactions):
+        transactions = annotate_transactions(transactions)
     category_by_id = {}
-    debits = defaultdict(list)
+    debit_by_id = {}
     for t in transactions:
         category_by_id[t.get("id")] = t.get("category") or "Miscellaneous"
         if normalize_type(t) == "debit":
-            key = (
-                t.get("card"),
-                round(abs(t.get("amount") or 0), 2),
-                categorizer.normalize_merchant(t.get("description") or "").lower(),
-            )
-            debits[key].append(t)
+            debit_by_id[t.get("id")] = t
 
     matched = set()
-    used = set()
-    for t in sorted(transactions, key=lambda x: (x.get("date") or "", x.get("id") or 0)):
-        if normalize_type(t) != "refund":
+    for t in transactions:
+        if normalize_type(t) != "refund" or not t.get("refund_matched"):
             continue
-        key = (
-            t.get("card"),
-            round(abs(t.get("amount") or 0), 2),
-            categorizer.normalize_merchant(t.get("description") or "").lower(),
-        )
-        refund_date = _parse_date(t.get("date"))
-        for debit in debits.get(key, []):
-            if debit.get("id") in used:
-                continue
-            debit_date = _parse_date(debit.get("date"))
-            if refund_date and debit_date and 0 <= (refund_date - debit_date).days <= 180:
-                used.add(debit.get("id"))
-                matched.add(t.get("id"))
-                category_by_id[t.get("id")] = (
-                    debit.get("category") or "Miscellaneous"
-                )
-                break
+        matched.add(t.get("id"))
+        debit = debit_by_id.get(t.get("matched_debit_id"))
+        if debit is not None:
+            category_by_id[t.get("id")] = (
+                debit.get("category") or "Miscellaneous")
     return category_by_id, matched

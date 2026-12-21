@@ -1,8 +1,14 @@
 """EMI detection and derived EMI plans for SpendLens.
 
-EMI rows are recognised from the transaction description (and the raw
-statement line, where some parsers strip an "EMI" badge from the cleaned
-description). Plans are a *derived view* over stored transactions — there
+EMI detection is deliberately strict. A bare "EMI" token is NOT enough:
+several banks print an EMI badge/eligibility flag next to ordinary large
+purchases, so badge-only rows are merely *possible* EMIs, hidden from the
+plan list until the user confirms them. *Confirmed* instalments need an
+explicit signal — an instalment counter ("3/12", "03 of 12"), a tenure
+phrase, an EMI principal/interest component label, an EMI/loan account
+reference, or explicit instalment-debit wording. Amount size, repeated
+merchants and split-looking rows never qualify on their own. Plans are a
+*derived view* over stored transactions — there
 is no separate ``emi_plans`` table to keep in sync, so exclusions and
 re-parses are reflected automatically.
 
@@ -54,9 +60,29 @@ _TENURE_RES = [
 # Rows that mention EMI but are not an instalment debit.
 _NON_INSTALMENT_RE = re.compile(
     r"\bREVERSAL\b|\bREFUND\b|EMI\s+(?:CONVERSION\s+)?(?:FEE|CHARGE|PROCESSING)"
-    r"|(?:FEE|CHARGE)\s+(?:FOR\s+)?EMI\b|CONVERT\s+TO\s+EMI|ELIGIBLE\s+FOR\s+EMI",
+    r"|(?:FEE|CHARGE)\s+(?:FOR\s+)?EMI\b|CONVERT\s+TO\s+EMI|ELIGIBLE\s+FOR\s+EMI"
+    r"|EMI\s+ELIGIBLE|PRE-?APPROVED\s+EMI|EMI\s+OFFER",
     re.IGNORECASE,
 )
+
+# Explicit signals that a row really is an instalment debit (confirmed),
+# as opposed to a bare EMI badge/eligibility flag (possible only).
+_COMPONENT_LABEL_RE = re.compile(
+    r"\bEMI\b[^A-Za-z]{0,4}(?:PRINCIPAL|PRIN|INTEREST|INT)\b"
+    r"|\b(?:PRINCIPAL|INTEREST)\b[^A-Za-z]{0,4}\bEMI\b", re.IGNORECASE)
+_LOAN_REF_RE = re.compile(
+    r"\b(?:EMI|LOAN)\b[^0-9]{0,16}\d{6,}\b"
+    r"|\bLOAN\s*(?:A/C|AC|ACCOUNT|NO\.?|NUMBER)\b"
+    r"|\b(?:MER|SMART)\s+EMI\b[^0-9]{0,16}\d{4,}\b", re.IGNORECASE)
+_DEBIT_WORDING_RE = re.compile(
+    r"\b(?:EMI|INSTAL{1,2}MENT|INSTL)\s+(?:DEBIT|DEBITED|DUE|PAYMENT|PAID)\b"
+    r"|\b(?:DEBIT|PAYMENT)\s+(?:OF|FOR|TOWARDS)\s+(?:EMI|INSTAL{1,2}MENT)\b",
+    re.IGNORECASE)
+# A purchase converted to EMI: not itself an instalment debit, and the
+# original purchase must not be counted alongside the instalments.
+_CONVERSION_RE = re.compile(
+    r"\bEMI\s+CONVERSION\b|\bCONVERTED\s+TO\s+EMI\b"
+    r"|\bCONVERSION\s+TO\s+EMI\b", re.IGNORECASE)
 
 # Tokens stripped before deriving the merchant name from an EMI description.
 _STRIP_RES = [
@@ -67,6 +93,7 @@ _STRIP_RES = [
     re.compile(r"\bTENURE\b\s*\d{0,2}", re.IGNORECASE),
     re.compile(r"\b\d{1,2}\s*(?:MONTHS?|MTH|MO)\b", re.IGNORECASE),
     re.compile(r"\bLOAN\b", re.IGNORECASE),
+    re.compile(r"\bCONVERSION\b|\bCONVERTED\b", re.IGNORECASE),
 ]
 
 
@@ -99,12 +126,16 @@ def _merchant_from(text):
 
 
 def detect_emi(row):
-    """Return EMI metadata for a transaction dict, or None if not an EMI debit.
+    """Return EMI metadata for a transaction dict, or None if not EMI-related.
 
-    Result: ``{merchant, component, instalment_no, tenure_months}`` where
-    component is ``principal`` / ``interest`` / ``combined`` (a single debit
-    covering both, or no split stated). Credit rows and EMI fees/reversals
-    are not instalments and return None.
+    Result: ``{merchant, component, instalment_no, tenure_months,
+    confidence, kind, signals}``. ``confidence`` is ``confirmed`` only
+    with an explicit signal (counter, tenure phrase, principal/interest
+    component label, loan-account reference, instalment-debit wording);
+    a bare EMI/instalment token — the badge banks print beside ordinary
+    large purchases — is ``possible``. ``kind`` is ``instalment`` or
+    ``conversion`` (a purchase converted to EMI; never an instalment
+    debit itself). Credit rows and EMI fees/reversals return None.
     """
     if not row or row.get("is_credit"):
         return None
@@ -113,15 +144,32 @@ def detect_emi(row):
     text = f"{description} {raw}".strip()
     if not (_EMI_RE.search(text) or _INSTALMENT_RE.search(text)):
         return None
-    if _NON_INSTALMENT_RE.search(text):
+    if re.search(r"EMI\s+(?:CONVERSION\s+)?(?:FEE|CHARGE|PROCESSING)",
+                 text, re.IGNORECASE):
+        return None
+    if _NON_INSTALMENT_RE.search(text) and not _CONVERSION_RE.search(text):
         return None
 
     instalment_no, tenure = _counter(text)
     if tenure is None:
         tenure = _tenure(text)
 
-    # Component split only counts when it labels this row; check the
-    # description first, then the raw line.
+    signals = []
+    if instalment_no:
+        signals.append("instalment counter")
+    if tenure and not instalment_no:
+        signals.append("tenure phrase")
+    if _COMPONENT_LABEL_RE.search(text):
+        signals.append("principal/interest component")
+    if _LOAN_REF_RE.search(text):
+        signals.append("loan account reference")
+    if _DEBIT_WORDING_RE.search(text):
+        signals.append("instalment debit wording")
+    kind = "conversion" if _CONVERSION_RE.search(text) else "instalment"
+    if kind == "conversion":
+        signals.append("EMI conversion")
+    confidence = "confirmed" if signals else "possible"
+
     component = "combined"
     for source in (description, raw):
         if _PRINCIPAL_RE.search(source) and not _INTEREST_RE.search(source):
@@ -131,15 +179,15 @@ def detect_emi(row):
             component = "interest"
             break
 
-    # Prefer the cleaned description for the merchant (raw lines carry
-    # dates, amounts and rewards columns); fall back to the raw line when
-    # the description was nothing but EMI tokens.
     merchant = _merchant_from(description) or _merchant_from(raw)
     return {
         "merchant": merchant or "Unknown",
         "component": component,
         "instalment_no": instalment_no,
         "tenure_months": tenure,
+        "confidence": confidence,
+        "kind": kind,
+        "signals": signals,
     }
 
 
@@ -208,24 +256,33 @@ def _double_count_risk(plan_rows, monthly_amount, tenure, all_rows,
     }
 
 
-def build_emi_plans(transactions, today=None):
+def build_emi_plans(transactions, today=None, reviews=None):
     """Derive EMI plans from transaction dicts. Returns the API payload.
 
     ``transactions`` are dicts as stored (date, description,
     raw_description, amount, card, is_credit, id). Excluded rows should be
-    filtered by the caller, matching the other aggregates.
+    filtered by the caller, matching the other aggregates. ``reviews``
+    maps plan id -> "confirmed"/"dismissed" (persisted user decisions on
+    possible plans): confirmed possibles join ``plans``, dismissed ones
+    disappear entirely, unreviewed possibles stay in ``possible_plans``
+    and out of every summary figure.
     """
+    reviews = reviews or {}
     today = today or date.today()
     if isinstance(today, str):
         today = date.fromisoformat(today)
     rows = [r for r in (transactions or []) if r.get("date")]
 
     groups = {}
+    conversions = {}
     for row in rows:
         meta = detect_emi(row)
         if meta is None:
             continue
         key = (row.get("card") or "Unknown", meta["merchant"].lower())
+        if meta["kind"] == "conversion":
+            conversions.setdefault(key, []).append(row)
+            continue
         groups.setdefault(key, {"merchant": meta["merchant"], "rows": []})
         groups[key]["rows"].append((row, meta))
 
@@ -292,8 +349,20 @@ def build_emi_plans(transactions, today=None):
         else:
             status = "unknown"
 
+        plan_id = hashlib.sha256(f"{card}|{merchant_key}".encode()).hexdigest()[:12]
+        confidences = {m["confidence"] for _, m in entries}
+        confidence = "confirmed" if "confirmed" in confidences else "possible"
         plan = {
-            "id": hashlib.sha256(f"{card}|{merchant_key}".encode()).hexdigest()[:12],
+            "id": plan_id,
+            "confidence": confidence,
+            "review": reviews.get(plan_id),
+            "signals": sorted({sig for _, m in entries for sig in m["signals"]}),
+            "conversion_rows": [
+                {"transaction_id": r.get("id"), "date": r.get("date"),
+                 "description": r.get("description"),
+                 "amount": _round(r.get("amount"))}
+                for r in conversions.get((card, merchant_key), [])
+            ],
             "card": card,
             "merchant": group["merchant"],
             "status": status,
@@ -328,6 +397,13 @@ def build_emi_plans(transactions, today=None):
 
     plans.sort(key=lambda p: (p["status"] == "completed", -p["monthly_amount"],
                               p["merchant"].lower()))
+    # User review wins over detection confidence; unreviewed possible
+    # plans are segregated so badge-only rows never inflate the figures.
+    possible_plans = [p for p in plans
+                      if p["confidence"] == "possible" and not p["review"]]
+    plans = [p for p in plans
+             if p["review"] != "dismissed"
+             and (p["confidence"] == "confirmed" or p["review"] == "confirmed")]
 
     # Projected outflow for the next 12 months from each active plan's
     # next expected month. Plans with unknown remaining are not projected.
@@ -354,7 +430,9 @@ def build_emi_plans(transactions, today=None):
             "remaining_amount_estimate": _round(sum(
                 p["remaining_amount_estimate"] or 0 for p in plans)),
             "flagged_plans": len(flagged),
+            "possible_plans": len(possible_plans),
         },
         "plans": plans,
+        "possible_plans": possible_plans,
         "projected_monthly": projected_monthly,
     }

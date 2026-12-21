@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS budgets (
     updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS category_overrides (pattern TEXT PRIMARY KEY, category TEXT);
+CREATE TABLE IF NOT EXISTS emi_reviews (plan_id TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS reward_points (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     card TEXT NOT NULL,
@@ -1876,5 +1877,38 @@ def delete_budget(budget_id):
         cur = conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,))
         conn.commit()
         return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_emi_reviews():
+    """Return {plan_id: "confirmed"/"dismissed"} user EMI review decisions."""
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS emi_reviews "
+            "(plan_id TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT)")
+        return {r["plan_id"]: r["decision"] for r in
+                conn.execute("SELECT plan_id, decision FROM emi_reviews")}
+    finally:
+        conn.close()
+
+
+def save_emi_review(plan_id, decision):
+    """Persist a confirm/dismiss decision for a possible EMI plan."""
+    if decision not in ("confirmed", "dismissed"):
+        raise ValueError("decision must be 'confirmed' or 'dismissed'")
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS emi_reviews "
+            "(plan_id TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT)")
+        conn.execute(
+            "INSERT INTO emi_reviews (plan_id, decision, updated_at) "
+            "VALUES (?, ?, datetime('now')) "
+            "ON CONFLICT(plan_id) DO UPDATE SET decision = excluded.decision, "
+            "updated_at = excluded.updated_at",
+            (plan_id, decision))
+        conn.commit()
     finally:
         conn.close()

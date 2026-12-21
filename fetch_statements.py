@@ -47,6 +47,7 @@ import re
 import shutil
 import socket
 import sys
+import time
 from datetime import date, datetime
 from email.header import decode_header
 from pathlib import Path
@@ -444,37 +445,98 @@ def _progress(message):
     print(message, flush=True)
 
 
-def search_statement_messages(conn, banks, since):
-    """Yield (uid, bank) for candidate statement emails, newest last."""
+class ImapSearchError(Exception):
+    """Gmail rejected/throttled a SEARCH even after retries."""
+
+
+def _or_search_key(key, values):
+    """IMAP OR chain for one key: OR FROM "a" (OR FROM "b" FROM "c")."""
+    quoted = [f'{key} "{v}"' for v in values]
+    expr = quoted[-1]
+    for item in reversed(quoted[:-1]):
+        expr = f"OR {item} ({expr})" if "OR " in expr else f"OR {item} {expr}"
+    return f"({expr})" if len(quoted) > 1 else expr
+
+
+def bank_search_criteria(bank, since):
+    """One SEARCH criteria per bank: any sender, any subject term.
+
+    SUBJECT narrows server-side: without it every bank email is a
+    "candidate" (2000+ in a real mailbox). "eStatement" (one word)
+    included explicitly: Gmail subject tokenisation may not match it
+    via "statement". No attachment filter: some banks send the amount
+    in the body with no PDF, and a non-standard search key makes Gmail
+    answer BAD, which after enough repetitions ends the session with
+    "Too many protocol errors".
+    """
+    senders = _or_search_key("FROM", BANKS[bank]["senders"])
+    subjects = _or_search_key(
+        "SUBJECT", ("statement", "e-statement", "eStatement"))
+    return f'(SINCE {since.strftime("%d-%b-%Y")} {senders} {subjects})'
+
+
+def imap_search_error_message(exc=None):
+    detail = f" ({exc})" if exc else ""
+    return (
+        f"✗ Gmail IMAP search timed out or failed{detail}.\n"
+        "  Gmail throttles or drops sessions that issue too many search "
+        "commands; this is not a password problem.\n"
+        "  Wait a few minutes and re-run the same command — the manifest "
+        "means it resumes where it left off — or fetch one bank at a "
+        "time with --bank <bank>."
+    )
+
+
+def search_statement_messages(conn, banks, since, progress=None,
+                              reconnect=None, sleep=time.sleep,
+                              conn_holder=None, retries=2):
+    """Return [(uid, bank)] for candidate statement emails.
+
+    One SEARCH per bank, sequentially, UIDs unioned and de-duplicated.
+    The previous per-sender-per-subject-term loop issued dozens of
+    searches (each first with a non-standard key Gmail rejects), and
+    Gmail eventually dropped the session with "Too many protocol
+    errors" — while a single-bank run worked fine. A failed search is
+    retried with backoff, reconnecting first when a reconnect callable
+    is supplied (a dropped session cannot be reused).
+    """
+    progress = progress or (lambda *_: None)
     conn.select("INBOX", readonly=True)
-    since_str = since.strftime("%d-%b-%Y")
-    seen_uids = set()
+    seen_uids, results = set(), []
     for bank in banks:
-        for sender in BANKS[bank]["senders"]:
-            # SUBJECT narrows server-side: without it every bank email with
-            # an attachment is a "candidate" (2000+ in a real mailbox).
-            # "eStatement" (one word, SC's wording) included explicitly:
-            # Gmail subject tokenisation may not match it via "statement".
-            for term in ("statement", "e-statement", "eStatement"):
-                criteria = (f'(FROM "{sender}" SINCE {since_str} '
-                            f'SUBJECT "{term}" HASATTACHMENT)')
-                # HASATTACHMENT is a Gmail IMAP extension; fall back if rejected.
-                try:
-                    status, data = conn.uid("SEARCH", None, criteria)
-                    if status != "OK":
-                        raise imaplib.IMAP4.error(criteria)
-                except imaplib.IMAP4.error:
-                    status, data = conn.uid(
-                        "SEARCH", None,
-                        f'(FROM "{sender}" SINCE {since_str} SUBJECT "{term}")'
-                    )
-                if status != "OK" or not data or not data[0]:
-                    continue
-                for uid in data[0].split():
-                    uid = uid.decode()
-                    if uid not in seen_uids:
-                        seen_uids.add(uid)
-                        yield uid, bank
+        progress(f"  searching {bank}…")
+        criteria = bank_search_criteria(bank, since)
+        data = None
+        for attempt in range(retries + 1):
+            try:
+                status, data = conn.uid("SEARCH", None, criteria)
+                if status != "OK":
+                    raise imaplib.IMAP4.error(
+                        f"SEARCH {bank} returned {status}")
+                break
+            except (imaplib.IMAP4.error, TimeoutError, socket.timeout,
+                    OSError) as exc:
+                if attempt >= retries:
+                    raise ImapSearchError(str(exc)) from exc
+                delay = 2 * (attempt + 1)
+                progress(f"  {bank} search failed ({exc}); "
+                         f"retrying in {delay}s…")
+                sleep(delay)
+                if reconnect is not None:
+                    conn = reconnect()
+                    conn.select("INBOX", readonly=True)
+                    if conn_holder is not None:
+                        conn_holder["conn"] = conn
+        found = 0
+        if data and data[0]:
+            for uid in data[0].split():
+                uid = uid.decode()
+                if uid not in seen_uids:
+                    seen_uids.add(uid)
+                    results.append((uid, bank))
+                    found += 1
+        progress(f"  {bank}: {found} candidate email(s)")
+    return results
 
 
 # --------------------------------------------------------------------------- #
@@ -841,7 +903,12 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
     try:
         progress(f"Searching Gmail for statement emails since "
                  f"{since.isoformat()}…")
-        candidates = list(search_statement_messages(conn, banks, since))
+        holder = {}
+        candidates = search_statement_messages(
+            conn, banks, since, progress=progress,
+            reconnect=imap_connect if own_conn else None,
+            conn_holder=holder)
+        conn = holder.get("conn", conn)
         progress(f"Gmail: {len(candidates)} candidate statement email(s) "
                  f"since {since.isoformat()}")
         todo = []
@@ -972,11 +1039,16 @@ def fetch_from_gmail(banks, since, manifest, dry_run=False,
             save_manifest(manifest)
             downloaded += 1
         return downloaded
+    except ImapSearchError as exc:
+        timed_out = True
+        sys.exit(imap_search_error_message(exc))
     except (TimeoutError, socket.timeout) as exc:
         timed_out = True
         sys.exit(imap_timeout_message(exc))
     except imaplib.IMAP4.abort as exc:
         timed_out = True
+        if "protocol" in str(exc).lower():
+            sys.exit(imap_search_error_message(exc))
         sys.exit(imap_timeout_message(exc))
     finally:
         if own_conn and not timed_out:

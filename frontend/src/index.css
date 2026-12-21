@@ -417,3 +417,16 @@ table th {
 [data-theme] h1, [data-theme] h2, [data-theme] h3, [data-theme] h4 {
   color: rgb(var(--c-text));
 }
+/* Scannable tables: sticky headers inside bounded scroll areas. */
+.table-scroll { overflow: auto; max-height: 70vh; }
+details > summary:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; border-radius: 12px; }
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  table td, table th { padding-left: 0.625rem; padding-right: 0.625rem; }
+}
+[data-theme] .bg-amber { background-color: rgb(var(--c-amber)); }
+[data-theme] .bg-amber\/\[0\.08\] { background-color: rgb(var(--c-amber) / 0.08); }
+[data-theme] .bg-surface-2 { background-color: rgb(var(--c-surface-2)); }
+[data-theme] .bg-surface\/40 { background-color: rgb(var(--c-surface) / 0.4); }
+[data-theme] .border-amber\/50 { border-color: rgb(var(--c-amber) / 0.5); }
+[data-theme] .border-red\/30 { border-color: rgb(var(--c-red) / 0.3); }

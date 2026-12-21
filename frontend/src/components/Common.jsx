@@ -11,8 +11,8 @@ export const selectClass =
 export const btnClass =
   'inline-flex items-center gap-1.5 rounded-[10px] border border-border bg-card px-3 py-1.5 text-sm font-medium text-muted shadow-sm transition-all hover:-translate-y-px hover:border-faint/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0'
 export const primaryBtnClass = 'btn-primary'
-export const thClass = 'px-3 py-2.5 text-[12.5px] font-semibold text-faint'
-export const tdClass = 'px-3 py-2.5 text-sm text-text'
+export const thClass = 'sticky top-0 z-10 bg-card px-3 py-3 text-[12.5px] font-semibold text-faint'
+export const tdClass = 'px-3 py-3 text-sm text-text'
 export const rowClass = 'border-b border-border/50 transition-colors last:border-0 hover:bg-surface/60'
 
 /* Default context line per view, so loading/empty states still tell
@@ -33,15 +33,15 @@ const PAGE_CONTEXT = {
   'Categorization Rules': 'Teach SpendLens how to label merchants.',
 }
 
-export function PageHeader({ title, subtitle, meta, children }) {
-  const context = subtitle || PAGE_CONTEXT[title]
+export function PageHeader({ title, subtitle, takeaway, meta, children }) {
+  const context = takeaway || subtitle || PAGE_CONTEXT[title]
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
       <div className="min-w-0">
         <h1 className="text-[30px] font-bold leading-tight tracking-tight text-text sm:text-[34px]">
           {title}
         </h1>
-        {context && <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted">{context}</p>}
+        {context && <p className="mt-1.5 max-w-2xl text-[15px] leading-relaxed text-muted">{context}</p>}
         {meta?.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-1.5">
             {meta.map((m, i) => (
@@ -59,12 +59,12 @@ export function PageHeader({ title, subtitle, meta, children }) {
 
 export function Card({ title, subtitle, action, children, className = '' }) {
   return (
-    <section className={`surface card-hover rounded-[22px] border border-border/70 p-5 sm:p-6 ${className}`}>
+    <section className={`surface card-hover rounded-[22px] border border-border/70 p-5 sm:p-7 ${className}`}>
       {(title || action) && (
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             {title && (
-              <h2 className="text-[16px] font-bold tracking-tight text-text">
+              <h2 className="text-[18px] font-bold tracking-tight text-text">
                 {title}
               </h2>
             )}
@@ -261,5 +261,70 @@ export function PaymentStatusBadge({ item }) {
     >
       {meta.label}
     </span>
+  )
+}
+
+/** One-line plain-language takeaway: the answer before the detail. */
+export function Takeaway({ children, tone = 'accent', className = '' }) {
+  const tones = {
+    accent: 'border-accent/30 bg-accent/[0.07] text-text',
+    green: 'border-green/30 bg-green/[0.07] text-text',
+    amber: 'border-amber/40 bg-amber/[0.08] text-text',
+    red: 'border-red/30 bg-red/[0.07] text-text',
+  }
+  return (
+    <p className={`rounded-2xl border px-4 py-3 text-[15px] font-medium leading-relaxed ${tones[tone] || tones.accent} ${className}`}>
+      {children}
+    </p>
+  )
+}
+
+/** Small labelled chip; `tone` for do/avoid/watch semantics. */
+export function Chip({ children, tone = 'neutral', title }) {
+  const tones = {
+    neutral: 'border-border bg-surface/70 text-muted',
+    green: 'border-green/40 bg-green/10 text-green',
+    red: 'border-red/40 bg-red/10 text-red',
+    amber: 'border-amber/50 bg-amber/10 text-amber',
+    accent: 'border-accent/40 bg-accent/10 text-accent',
+  }
+  return (
+    <span title={title} className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold ${tones[tone] || tones.neutral}`}>
+      {children}
+    </span>
+  )
+}
+
+/**
+ * Progressive disclosure: detail on demand, native <details> so it
+ * works with keyboard/screen readers and needs no state.
+ */
+export function Disclosure({ title, hint, children, className = '', defaultOpen = false }) {
+  return (
+    <details open={defaultOpen || undefined} className={`group rounded-2xl border border-border/70 bg-surface/40 ${className}`}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-semibold text-text [&::-webkit-details-marker]:hidden">
+        <span>{title}{hint && <span className="ml-2 font-normal text-faint">{hint}</span>}</span>
+        <span aria-hidden="true" className="shrink-0 text-faint transition-transform group-open:rotate-90">›</span>
+      </summary>
+      <div className="border-t border-border/60 px-4 py-4">{children}</div>
+    </details>
+  )
+}
+
+/** Label + big number + proportional bar: scannable comparison row. */
+export function BarRow({ label, value, pct = 0, tone = 'accent', sub }) {
+  const tones = { accent: 'bg-accent', green: 'bg-green', red: 'bg-red', amber: 'bg-amber' }
+  const width = Math.max(0, Math.min(100, Number(pct) || 0))
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="min-w-0 truncate text-sm font-medium text-text" title={label}>{label}</span>
+        <span className="shrink-0 font-data text-base font-bold tracking-tight text-text">{value}</span>
+      </div>
+      <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2" role="img" aria-label={`${label}: ${value}`}>
+        <div className={`h-full rounded-full ${tones[tone] || tones.accent}`} style={{ width: `${width}%` }} />
+      </div>
+      {sub && <p className="mt-1 text-xs text-faint">{sub}</p>}
+    </div>
   )
 }

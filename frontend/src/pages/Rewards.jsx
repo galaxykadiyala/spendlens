@@ -7,16 +7,87 @@ import {
 } from '../api'
 import {
   Card, PageHeader, Loading, EmptyState, ErrorState, thClass, tdClass, rowClass,
+  Takeaway, Chip, Disclosure, BarRow,
 } from '../components/Common'
 import { TooltipBox } from '../components/Charts'
+import { Avatar, SectionHeader, Stagger } from '../components/ui'
 import WhichCard from '../components/WhichCard'
 import { chartColors, useTheme } from '../theme'
 
-/** Rates arrive as numbers like 1.5; show at most two decimals, no trailing zeros. */
 function formatRate(n) {
   const num = Number(n)
   if (!Number.isFinite(num)) return '—'
   return String(Math.round(num * 100) / 100)
+}
+
+/** Winner tile: category, big return %, winning card. Runner-up on hover/expand. */
+function MatrixTile({ row, maxPct }) {
+  const runner = row.ranked?.[1]
+  return (
+    <div className="surface card-hover rounded-[22px] border border-border/70 p-5">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm font-semibold text-muted">{row.category}</p>
+        <Chip tone="green">Best</Chip>
+      </div>
+      <p className="mt-2 font-data text-[40px] font-bold leading-none tracking-tight text-text">
+        {formatRate(row.best_return_pct)}<span className="text-xl text-faint">%</span>
+      </p>
+      <p className="mt-1 text-xs text-faint">back, at best redemption</p>
+      <div className="mt-4 flex items-center gap-2.5">
+        <Avatar name={row.best_card} size={34} />
+        <p className="min-w-0 truncate font-semibold text-text" title={row.best_card}>{row.best_card}</p>
+      </div>
+      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+        <div className="h-full rounded-full bg-accent" style={{ width: `${maxPct ? (row.best_return_pct / maxPct) * 100 : 0}%` }} />
+      </div>
+      {runner && (
+        <p className="mt-2 truncate text-xs text-faint" title={`${runner.card} · ${formatRate(runner.return_pct)}%`}>
+          Next: {runner.card} · {formatRate(runner.return_pct)}%
+        </p>
+      )}
+      {row.ranked?.length > 2 && (
+        <Disclosure title="All cards" hint={`${row.ranked.length}`} className="mt-3">
+          <ul className="space-y-1.5 text-sm">
+            {row.ranked.map((c) => (
+              <li key={c.card} className="flex justify-between gap-3">
+                <span className="truncate text-muted">{c.card}</span>
+                <span className="font-data font-semibold text-text">{formatRate(c.return_pct)}%</span>
+              </li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </div>
+  )
+}
+
+function ActionColumn({ title, tone, items, empty }) {
+  return (
+    <div className="surface rounded-[22px] border border-border/70 p-5">
+      <Chip tone={tone}>{title}</Chip>
+      {items.length ? (
+        <ul className="mt-4 space-y-3">
+          {items.slice(0, 5).map((item, i) => (
+            <li key={i} className="text-sm leading-relaxed text-text">
+              <span className="font-semibold">{item.card}</span>
+              <span className="text-muted"> — {item.text}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-4 text-sm text-muted">{empty}</p>
+      )}
+      {items.length > 5 && (
+        <Disclosure title={`${items.length - 5} more`} className="mt-4">
+          <ul className="space-y-2 text-sm text-muted">
+            {items.slice(5).map((item, i) => (
+              <li key={i}><span className="font-semibold text-text">{item.card}</span> — {item.text}</li>
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </div>
+  )
 }
 
 export default function Rewards() {
@@ -40,12 +111,8 @@ export default function Rewards() {
       api.rewards.playbook().catch(() => null),
     ])
       .then(([s, r, o, m, missedData, pb]) => {
-        setSummary(s)
-        setRates(r)
-        setOptimize(o)
-        setMatrix(m)
-        setMissed(missedData)
-        setPlaybook(pb)
+        setSummary(s); setRates(r); setOptimize(o); setMatrix(m)
+        setMissed(missedData); setPlaybook(pb)
       })
       .catch(() => setError('Rewards data could not be fetched. Check that the backend is running, then try again.'))
       .finally(() => setLoading(false))
@@ -53,7 +120,6 @@ export default function Rewards() {
 
   useEffect(load, [load])
 
-  // Latest month's earned per card (for the overview cards).
   const latestEarned = useMemo(() => {
     const m = {}
     for (const row of summary) {
@@ -64,7 +130,6 @@ export default function Rewards() {
     return m
   }, [summary])
 
-  // Trend data: [{ month, <card>: closing_balance, ... }]
   const { trend, cards } = useMemo(() => {
     const byMonth = {}
     const cardSet = new Set()
@@ -73,282 +138,291 @@ export default function Rewards() {
       byMonth[row.statement_month] = byMonth[row.statement_month] || { month: row.statement_month }
       byMonth[row.statement_month][row.card] = roundINR(row.closing_balance)
     }
-    const trend = Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month))
-    return { trend, cards: [...cardSet].sort() }
+    return {
+      trend: Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month)),
+      cards: [...cardSet].sort(),
+    }
   }, [summary])
+
+  const playByCard = useMemo(() => {
+    const m = {}
+    for (const c of playbook?.cards || []) m[c.card] = c
+    return m
+  }, [playbook])
 
   if (loading) return (<><PageHeader title="Rewards" /><Loading /></>)
   if (error) return (<><PageHeader title="Rewards" /><ErrorState message={error} onRetry={load} /></>)
 
-  if (!summary.length) {
+  if (!summary.length && !matrix.length) {
     return (
       <>
         <PageHeader title="Rewards" />
         <WhichCard className="mb-6" />
-        <EmptyState message="No statement rewards data yet. Rewards are extracted automatically when you re-parse your statements; configure card rates on the Cards page to use the picker above." />
+        <EmptyState message="No rewards data yet. Re-parse your statements, or set card rates on the Cards page." />
       </>
     )
   }
 
-  const topRate = rates.length ? rates[0].rate_per_100 : null
+  const totalPoints = rates.reduce((a, r) => a + (Number(r.latest_balance) || 0), 0)
+  const totalWorth = rates.reduce((a, r) => a + (Number(r.balance_value_inr) || 0), 0)
+  const sortedRates = [...rates].sort((a, b) => (b.balance_value_inr || 0) - (a.balance_value_inr || 0))
+  const matrixRows = matrix.filter((m) => m.best_card)
+    .sort((a, b) => (b.best_return_pct || 0) - (a.best_return_pct || 0))
+  const maxPct = matrixRows[0]?.best_return_pct || 0
+  const topCats = matrixRows.slice(0, 4)
+  const missedInr = missed?.totals?.missed_inr || 0
+
+  // Playbook -> Do / Avoid / Watch, short lines only.
+  const doItems = []
+  const avoidItems = []
+  const watchItems = []
+  for (const c of playbook?.cards || []) {
+    if (c.best_redemption) doItems.push({ card: c.card, text: `redeem via ${c.best_redemption}` })
+    for (const a of c.actions || []) {
+      if (/never/i.test(a)) avoidItems.push({ card: c.card, text: a })
+      else watchItems.push({ card: c.card, text: a })
+    }
+    if (c.caps) watchItems.push({ card: c.card, text: `cap: ${c.caps}` })
+    if (c.expiry) watchItems.push({ card: c.card, text: `expiry: ${c.expiry}` })
+  }
+
   const crowded = trend.length > 7
 
   return (
     <>
       <PageHeader
         title="Rewards"
-        subtitle={`${plural(cards.length, 'card')} · ${plural(summary.length, 'statement month')} tracked`}
+        takeaway={totalWorth > 0
+          ? `Your points are worth about ${formatRupee(totalWorth)}. Use the right card below and that number grows faster.`
+          : 'Which card to swipe, what your points are worth, and what to avoid.'}
+        meta={[plural(cards.length, 'card'), plural(summary.length, 'statement month')]}
       />
 
-      <WhichCard className="mb-6" />
+      {/* Hero: worth first, best categories at a glance */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+        <div className="surface card-hover relative overflow-hidden rounded-[22px] border border-border/70 p-6 lg:col-span-2">
+          <p className="text-sm font-semibold text-muted">Points worth</p>
+          <p className="mt-1 font-data text-[48px] font-bold leading-none tracking-tight text-text">
+            {formatRupee(totalWorth)}
+          </p>
+          <p className="mt-2 text-sm text-muted">
+            {formatINR(totalPoints)} points · at best-value redemption
+          </p>
+          {missedInr > 0 && (
+            <p className="mt-4"><Chip tone="amber">≈ {formatRupee(missedInr)} left on the table</Chip></p>
+          )}
+          <Disclosure title="How is this valued?" className="mt-4">
+            <p className="text-sm leading-relaxed text-muted">
+              Each card’s points × its best redemption value (travel, vouchers or cashback,
+              whichever pays most). Cash redemption often pays far less — see Avoid below.
+              Rates are editable on the Cards page.
+            </p>
+          </Disclosure>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-3">
+          {topCats.map((row, i) => (
+            <Stagger key={row.category} index={i}>
+              <div className="surface card-hover h-full rounded-[22px] border border-border/70 p-5">
+                <p className="text-sm font-semibold text-muted">{row.category}</p>
+                <p className="mt-1 font-data text-[32px] font-bold leading-none tracking-tight text-text">
+                  {formatRate(row.best_return_pct)}<span className="text-lg text-faint">% back</span>
+                </p>
+                <div className="mt-3 flex items-center gap-2.5">
+                  <Avatar name={row.best_card} size={30} />
+                  <p className="truncate text-sm font-semibold text-text" title={row.best_card}>{row.best_card}</p>
+                </div>
+              </div>
+            </Stagger>
+          ))}
+        </div>
+      </section>
 
-      {/* Section 1 — Points Overview */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {rates.map((r) => (
-          <div key={r.card} className="surface relative overflow-hidden rounded-2xl border border-border/80 p-5">
-            <span aria-hidden="true" className="absolute inset-x-0 top-0 h-0.5 bg-accent" />
-            <div className="truncate font-sora text-sm font-semibold text-text" title={r.card}>
-              {r.card}
-            </div>
-            <div className="mt-2 font-data text-[32px] font-medium leading-tight tracking-tight text-accent">
-              {formatINR(r.latest_balance)}
-            </div>
-            <div className="font-data text-xs text-faint">
-              points balance
-              {r.balance_value_inr != null && <> · worth ≈ {formatRupee(r.balance_value_inr)}</>}
-              {r.point_value_inr != null && <> @ ₹{r.point_value_inr}/pt</>}
-            </div>
-            {r.best_redemption && (
-              <div className="mt-1 font-data text-xs text-muted">{r.best_redemption}</div>
-            )}
-            <div className="mt-3 flex flex-wrap justify-between gap-2 font-data text-xs">
-              <span className="text-muted">
-                +{formatINR(latestEarned[r.card]?.earned || 0)} in{' '}
-                {latestEarned[r.card] ? formatMonth(latestEarned[r.card].month) : 'latest month'}
-              </span>
-              <span className="text-green">{formatRate(r.rate_per_100)} pts / ₹100</span>
-            </div>
+      <WhichCard className="mt-6" />
+
+      {/* Best-card matrix */}
+      {matrixRows.length > 0 && (
+        <>
+          <SectionHeader title="Where to use which card" subtitle="Winner per category, biggest return first" />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {matrixRows.slice(0, 6).map((row, i) => (
+              <Stagger key={row.category} index={i}><MatrixTile row={row} maxPct={maxPct} /></Stagger>
+            ))}
           </div>
-        ))}
+          {matrixRows.length > 6 && (
+            <Disclosure title="More categories" hint={`${matrixRows.length - 6} more`} className="mt-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {matrixRows.slice(6).map((row) => <MatrixTile key={row.category} row={row} maxPct={maxPct} />)}
+              </div>
+            </Disclosure>
+          )}
+        </>
+      )}
+
+      {/* Missed earnings */}
+      {missed && missed.totals.transactions > 0 && (
+        <>
+          <SectionHeader title="Left on the table" subtitle={`Estimate · last ${missed.months} months`} />
+          <Card>
+            <Takeaway tone={missedInr > 0 ? 'amber' : 'green'}>
+              {missedInr > 0
+                ? `Routing spend to the best card would have earned about ${formatRupee(missedInr)} more.`
+                : 'You are already routing spend well — nothing meaningful missed.'}
+            </Takeaway>
+            <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
+              <div className="space-y-4">
+                <BarRow label="You earned" value={formatRupee(missed.totals.earned_inr)}
+                  pct={missed.totals.optimal_inr ? (missed.totals.earned_inr / missed.totals.optimal_inr) * 100 : 0} tone="green" />
+                <BarRow label="Best routing" value={formatRupee(missed.totals.optimal_inr)} pct={100} />
+                <BarRow label="Missed" value={formatRupee(missedInr)}
+                  pct={missed.totals.optimal_inr ? (missedInr / missed.totals.optimal_inr) * 100 : 0} tone="amber" />
+              </div>
+              <div className="space-y-4">
+                {missed.by_category.filter((c) => c.missed_inr > 0).slice(0, 5).map((c) => (
+                  <BarRow key={c.category} label={c.category} value={formatRupee(c.missed_inr)}
+                    pct={missedInr ? (c.missed_inr / missedInr) * 100 : 0} tone="amber"
+                    sub={`on ${formatRupee(c.spend)} spend`} />
+                ))}
+              </div>
+            </div>
+            <Disclosure title="Assumptions" className="mt-5">
+              <p className="text-sm leading-relaxed text-muted">{missed.assumptions}</p>
+              <ul className="mt-3 space-y-1 text-sm text-muted">
+                {missed.by_month.slice(-6).map((m) => (
+                  <li key={m.month} className="flex justify-between">
+                    <span>{formatMonth(m.month)}</span>
+                    <span className="font-data font-semibold text-text">missed ≈ {formatRupee(m.missed_inr)}</span>
+                  </li>
+                ))}
+              </ul>
+            </Disclosure>
+          </Card>
+        </>
+      )}
+
+      {/* Playbook */}
+      {(doItems.length || avoidItems.length || watchItems.length) > 0 && (
+        <>
+          <SectionHeader title="Playbook" subtitle="Short version — details per card below" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <ActionColumn title="Do" tone="green" items={doItems} empty="No redemption routes configured yet." />
+            <ActionColumn title="Avoid" tone="red" items={avoidItems} empty="No value traps flagged." />
+            <ActionColumn title="Watch" tone="amber" items={watchItems} empty="No caps, expiry or waiver deadlines flagged." />
+          </div>
+        </>
+      )}
+
+      {/* Per-card, expandable */}
+      <SectionHeader title="Your cards" subtitle="Sorted by points worth — tap a card for detail" />
+      <div className="space-y-3">
+        {sortedRates.map((r) => {
+          const play = playByCard[r.card] || {}
+          const traps = (play.actions || []).filter((a) => /never/i.test(a))
+          return (
+            <details key={r.card} className="group surface rounded-[22px] border border-border/70">
+              <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4 [&::-webkit-details-marker]:hidden">
+                <Avatar name={r.card} size={38} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold text-text">{r.card}</span>
+                  <span className="block text-xs text-faint">
+                    {formatINR(r.latest_balance)} pts{r.point_value_inr != null && <> · ₹{r.point_value_inr}/pt</>}
+                    {' · '}{formatRate(r.rate_per_100)} pts/₹100
+                  </span>
+                </span>
+                {traps.length > 0 && <Chip tone="red">Value trap</Chip>}
+                <span className="font-data text-[26px] font-bold leading-none tracking-tight text-text">
+                  {r.balance_value_inr != null ? formatRupee(r.balance_value_inr) : '—'}
+                </span>
+                <span aria-hidden="true" className="text-faint transition-transform group-open:rotate-90">›</span>
+              </summary>
+              <div className="space-y-2 border-t border-border/60 px-5 py-4 text-sm leading-relaxed text-muted">
+                {r.best_redemption && <p><span className="font-semibold text-text">Redeem:</span> {r.best_redemption}</p>}
+                <p>
+                  Earned +{formatINR(latestEarned[r.card]?.earned || 0)} in{' '}
+                  {latestEarned[r.card] ? formatMonth(latestEarned[r.card].month) : 'latest month'}
+                  {' · '}{formatINR(r.total_points)} pts on {formatRupee(r.total_spend)} tracked spend
+                </p>
+                {play.caps && <p><span className="font-semibold text-text">Caps:</span> {play.caps}</p>}
+                {play.expiry && <p><span className="font-semibold text-text">Expiry:</span> {play.expiry}</p>}
+                {play.notes && <p>{play.notes}</p>}
+                {(play.actions || []).map((a) => (
+                  <p key={a}><Chip tone={/never/i.test(a) ? 'red' : 'amber'}>{/never/i.test(a) ? 'Avoid' : 'Watch'}</Chip>{' '}{a}</p>
+                ))}
+              </div>
+            </details>
+          )
+        })}
       </div>
 
-      {/* Section 2 — Points Trend */}
-      <Card title="Points Balance Trend" subtitle="Closing points balance per statement month" className="mt-6">
-        <div role="img" aria-label="Line chart of points balance per card over time">
-          <ResponsiveContainer width="100%" height={340}>
-            <LineChart data={trend} margin={{ left: 4, right: 12, top: 8, bottom: crowded ? 8 : 0 }}>
-              <CartesianGrid stroke={chart.grid} vertical={false} />
-              <XAxis
-                dataKey="month"
-                tick={{ fontSize: 12, fill: chart.axis }}
-                tickLine={false}
-                axisLine={{ stroke: chart.grid }}
-                tickFormatter={formatMonthShort}
-                interval={0}
-                angle={crowded ? -35 : 0}
-                textAnchor={crowded ? 'end' : 'middle'}
-                height={crowded ? 52 : 30}
-                tickMargin={8}
-              />
-              <YAxis
-                tick={{ fontSize: 12, fill: chart.axis }}
-                tickLine={false}
-                axisLine={false}
-                width={64}
-                tickFormatter={(v) => formatINR(v)}
-              />
-              <Tooltip
-                content={<TooltipBox unit="pts" labelFormatter={formatMonth} />}
-                cursor={{ stroke: chart.accent, strokeOpacity: 0.45, strokeDasharray: '4 4' }}
-              />
-              <Legend
-                verticalAlign="top"
-                align="right"
-                iconType="circle"
-                iconSize={8}
-                wrapperStyle={{ fontSize: 12, color: chart.legend, paddingBottom: 12 }}
-              />
-              {cards.map((c, i) => (
-                <Line
-                  key={c}
-                  type="monotone"
-                  dataKey={c}
-                  name={c}
-                  stroke={colorFor(c, i)}
-                  strokeWidth={2.5}
-                  dot={{ r: 2.5, strokeWidth: 0, fill: colorFor(c, i) }}
-                  activeDot={{ r: 4 }}
-                  connectNulls
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </Card>
+      {/* Detail on demand */}
+      <div className="mt-8 space-y-3">
+        <Disclosure title="Points trend" hint="balance per statement month">
+          <div role="img" aria-label="Line chart of points balance per card over time">
+            <ResponsiveContainer width="100%" height={320}>
+              <LineChart data={trend} margin={{ left: 4, right: 12, top: 8, bottom: crowded ? 8 : 0 }}>
+                <CartesianGrid stroke={chart.grid} vertical={false} />
+                <XAxis dataKey="month" tick={{ fontSize: 12, fill: chart.axis }} tickLine={false}
+                  axisLine={{ stroke: chart.grid }} tickFormatter={formatMonthShort} interval={0}
+                  angle={crowded ? -35 : 0} textAnchor={crowded ? 'end' : 'middle'}
+                  height={crowded ? 52 : 30} tickMargin={8} />
+                <YAxis tick={{ fontSize: 12, fill: chart.axis }} tickLine={false} axisLine={false}
+                  width={64} tickFormatter={(v) => formatINR(v)} />
+                <Tooltip content={<TooltipBox unit="pts" labelFormatter={formatMonth} />}
+                  cursor={{ stroke: chart.accent, strokeOpacity: 0.45, strokeDasharray: '4 4' }} />
+                <Legend verticalAlign="top" align="right" iconType="circle" iconSize={8}
+                  wrapperStyle={{ fontSize: 12, color: chart.legend, paddingBottom: 12 }} />
+                {cards.map((c, i) => (
+                  <Line key={c} type="monotone" dataKey={c} name={c} stroke={colorFor(c, i)}
+                    strokeWidth={2.5} dot={{ r: 2.5, strokeWidth: 0, fill: colorFor(c, i) }}
+                    activeDot={{ r: 4 }} connectNulls />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </Disclosure>
 
-      {/* Section 3 — Reward Rates */}
-      <Card title="Reward Rates" className="mt-6">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse">
-            <caption className="sr-only">Reward earn rates by card</caption>
-            <thead>
-              <tr className="border-b border-border">
-                <th scope="col" className={`${thClass} text-left`}>Card</th>
-                <th scope="col" className={`${thClass} text-right`}>Points Earned</th>
-                <th scope="col" className={`${thClass} text-right`}>Total Spend</th>
-                <th scope="col" className={`${thClass} text-right`}>Rate (pts/₹100)</th>
-                <th scope="col" className={`${thClass} text-right`}>Latest Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rates.map((r) => {
-                const isTop = topRate != null && r.rate_per_100 === topRate && r.rate_per_100 > 0
-                return (
-                  <tr key={r.card} className={`${rowClass} ${isTop ? 'bg-accent/[0.07]' : ''}`}>
-                    <td className={`${tdClass} font-sora text-text`}>
-                      {r.card}
-                      {isTop && (
-                        <span className="ml-2 rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 font-sora text-[11px] text-accent">
-                          Best rate
-                        </span>
-                      )}
-                    </td>
-                    <td className={`${tdClass} text-right text-text`}>{formatINR(r.total_points)}</td>
-                    <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
-                      {formatRupee(r.total_spend)}
-                    </td>
-                    <td className={`${tdClass} text-right ${isTop ? 'font-medium text-accent' : 'text-text'}`}>
-                      {formatRate(r.rate_per_100)}
-                    </td>
+        <Disclosure title="Earn rates table" hint="points per ₹100, observed">
+          <div className="table-scroll">
+            <table className="w-full min-w-[640px] border-collapse">
+              <caption className="sr-only">Reward earn rates by card</caption>
+              <thead>
+                <tr className="border-b border-border">
+                  <th scope="col" className={`${thClass} text-left`}>Card</th>
+                  <th scope="col" className={`${thClass} text-right`}>Points earned</th>
+                  <th scope="col" className={`${thClass} text-right`}>Spend</th>
+                  <th scope="col" className={`${thClass} text-right`}>pts/₹100</th>
+                  <th scope="col" className={`${thClass} text-right`}>Balance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rates.map((r) => (
+                  <tr key={r.card} className={rowClass}>
+                    <td className={`${tdClass} font-semibold`}>{r.card}</td>
+                    <td className={`${tdClass} text-right`}>{formatINR(r.total_points)}</td>
+                    <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>{formatRupee(r.total_spend)}</td>
+                    <td className={`${tdClass} text-right`}>{formatRate(r.rate_per_100)}</td>
                     <td className={`${tdClass} text-right text-muted`}>{formatINR(r.latest_balance)}</td>
                   </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-
-      {/* Best-card matrix by effective return */}
-      {matrix.length > 0 && (
-        <Card title="Where to use which card" subtitle="Effective return % at best-value redemption, per category" className="mt-6">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] border-collapse">
-              <thead>
-                <tr className="border-b border-border">
-                  <th scope="col" className={`${thClass} text-left`}>Category</th>
-                  <th scope="col" className={`${thClass} text-left`}>Use</th>
-                  <th scope="col" className={`${thClass} text-right`}>Return</th>
-                  <th scope="col" className={`${thClass} text-left`}>Top 3</th>
-                </tr>
-              </thead>
-              <tbody>
-                {matrix.filter((m) => m.best_card).map((m) => (
-                  <tr key={m.category} className={rowClass}>
-                    <td className={`${tdClass} font-sora text-text`}>{m.category}</td>
-                    <td className={`${tdClass} font-sora font-medium text-accent`}>{m.best_card}</td>
-                    <td className={`${tdClass} text-right text-text`}>{m.best_return_pct}%</td>
-                    <td className={`${tdClass} font-data text-xs leading-relaxed text-muted`}>
-                      {m.ranked.slice(0, 3).map((c) => `${c.card} (${c.return_pct}%)`).join(' · ')}
-                    </td>
-                  </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </Card>
-      )}
+        </Disclosure>
 
-      {/* Missed earnings estimate */}
-      {missed && missed.totals.transactions > 0 && (
-        <Card title="Rewards left on the table (estimate)" subtitle={`Last ${missed.months} months at current rates`} className="mt-6">
-          <p className="font-data text-sm text-muted">
-            Earned ≈ <strong className="text-text">{formatRupee(missed.totals.earned_inr)}</strong>
-            {' · '}optimal routing ≈ <strong className="text-text">{formatRupee(missed.totals.optimal_inr)}</strong>
-            {' · '}missed ≈ <strong className="text-accent">{formatRupee(missed.totals.missed_inr)}</strong>
-          </p>
-          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
-            <ul className="font-data text-xs leading-relaxed text-muted">
-              {missed.by_category.slice(0, 6).map((c) => (
-                <li key={c.category}>{c.category}: missed ≈ {formatRupee(c.missed_inr)} on {formatRupee(c.spend)}</li>
+        {optimize.length > 0 && (
+          <Disclosure title="Observed category rates" hint="from your statements">
+            <ul className="space-y-2 text-sm">
+              {optimize.map((o) => (
+                <li key={o.category} className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-medium text-text">{o.category}</span>
+                  <span className="text-muted">
+                    {o.best_card} · <span className="font-data font-semibold text-text">{formatRate(o.rate_per_100)} pts/₹100</span>
+                  </span>
+                </li>
               ))}
             </ul>
-            <ul className="font-data text-xs leading-relaxed text-muted">
-              {missed.by_month.slice(-6).map((m) => (
-                <li key={m.month}>{formatMonth(m.month)}: missed ≈ {formatRupee(m.missed_inr)}</li>
-              ))}
-            </ul>
-          </div>
-          <p className="mt-3 font-data text-xs text-faint">{missed.assumptions}</p>
-        </Card>
-      )}
-
-      {/* Optimization playbook */}
-      {playbook && playbook.cards.length > 0 && (
-        <Card title="Optimization playbook" subtitle="Redemption strategy, caps, expiry and fee-waiver actions per card" className="mt-6">
-          <ul className="grid grid-cols-1 gap-3">
-            {playbook.cards.map((c) => (
-              <li key={c.card} className="rounded-xl border border-border/70 p-4">
-                <div className="font-sora text-sm font-semibold text-text">
-                  {c.card}
-                  {c.point_value_inr != null && (
-                    <span className="ml-2 font-data text-xs font-normal text-muted">
-                      ₹{c.point_value_inr}/pt · base {c.base_return_pct ?? '—'}%
-                      {c.points_value_inr != null && <> · balance ≈ {formatRupee(c.points_value_inr)}</>}
-                    </span>
-                  )}
-                </div>
-                {c.best_redemption && <p className="mt-1 font-data text-xs text-muted">Redeem: {c.best_redemption}</p>}
-                {(c.caps || c.expiry) && (
-                  <p className="mt-1 font-data text-xs text-faint">
-                    {c.caps}{c.caps && c.expiry ? ' · ' : ''}{c.expiry ? `Expiry: ${c.expiry}` : ''}
-                  </p>
-                )}
-                {c.notes && <p className="mt-1 font-data text-xs text-faint">{c.notes}</p>}
-                {c.actions.map((a) => (
-                  <p key={a} className="mt-1 font-data text-xs text-accent">→ {a}</p>
-                ))}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-
-      {/* Section 4 — Category Optimizer */}
-      <Card title="Category Optimizer" subtitle="Which card earns most in each category" className="mt-6">
-        {optimize.length === 0 ? (
-          <p className="font-data text-sm text-muted">
-            Parse more statements to unlock category optimization.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] border-collapse">
-              <caption className="sr-only">Best-earning card per category</caption>
-              <thead>
-                <tr className="border-b border-border">
-                  <th scope="col" className={`${thClass} text-left`}>Category</th>
-                  <th scope="col" className={`${thClass} text-left`}>Best Card</th>
-                  <th scope="col" className={`${thClass} text-right`}>Rate (pts/₹100)</th>
-                  <th scope="col" className={`${thClass} text-left`}>All Cards Ranked</th>
-                </tr>
-              </thead>
-              <tbody>
-                {optimize.map((o) => (
-                  <tr key={o.category} className={rowClass}>
-                    <td className={`${tdClass} font-sora text-text`}>{o.category}</td>
-                    <td className={`${tdClass} font-sora font-medium text-accent`}>{o.best_card}</td>
-                    <td className={`${tdClass} text-right text-text`}>{formatRate(o.rate_per_100)}</td>
-                    <td className={`${tdClass} font-data text-xs leading-relaxed text-muted`}>
-                      {o.all_cards.map((c) => `${c.card} (${formatRate(c.rate)})`).join(' · ')}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          </Disclosure>
         )}
-      </Card>
+      </div>
     </>
   )
 }

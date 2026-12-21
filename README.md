@@ -20,6 +20,7 @@ A dark, local dashboard with:
 - **Review Queue** — confirm categories for unknown merchants (safe: only saves rows you review), multi-select bulk categorize, and corrections learn merchant rules (opt-out checkbox) that apply retroactively with the re-tagged count shown
 - **Rules** — edit/delete your categorization rules with match-count previews, and browse the built-in keyword rules (your rules always win)
 - **Insights** — red/amber/green spending alerts
+- **Statements** — latest statement per card (total/minimum due, due date) with a paid / partially paid / unpaid / unknown payment-status heuristic, overdue and days-left badges, full statement history, and a month-end markdown report generator
 
 ---
 
@@ -282,6 +283,123 @@ Amex, AU Small Finance and OneCard, saves attachments to
 emails and already-unlocked files are skipped. A wrong or missing password
 is reported per file and doesn't stop the batch.
 
+
+### Scheduled fetch (launchd on macOS, cron on Linux)
+
+Fetching is idempotent, so scheduling it is safe: already-fetched
+emails and already-parsed files are skipped, and a failed run simply
+resumes on the next one. Schedule `fetch_statements.py --parse` so new
+statements land in the dashboard without you touching anything.
+Weekly is plenty for monthly statements; daily is harmless too.
+Replace `/path/to/spendlens` with your clone's path in the examples
+below (use absolute paths — schedulers do not start in your shell's
+working directory, and the venv's Python must be named explicitly).
+Credentials stay in the local `.env`; nothing here needs them inline.
+Note the machine must be awake and online at the scheduled time —
+launchd runs a missed job when the Mac next wakes, cron does not.
+
+**macOS (launchd)** — save as
+`~/Library/LaunchAgents/com.spendlens.fetch.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.spendlens.fetch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/spendlens/venv/bin/python</string>
+    <string>/path/to/spendlens/fetch_statements.py</string>
+    <string>--parse</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/path/to/spendlens</string>
+  <!-- Mondays at 09:00 local time. Weekday: 0/7 = Sunday ... 6 = Saturday.
+       Use an array of dicts for several times, or StartInterval (seconds)
+       for a plain every-N-seconds schedule. -->
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>1</integer>
+    <key>Hour</key>
+    <integer>9</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/path/to/spendlens/data/fetch.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/spendlens/data/fetch.log</string>
+</dict>
+</plist>
+```
+
+Then load it (and unload to stop it):
+
+```bash
+launchctl load ~/Library/LaunchAgents/com.spendlens.fetch.plist
+launchctl start com.spendlens.fetch   # optional: run once now to test
+launchctl unload ~/Library/LaunchAgents/com.spendlens.fetch.plist
+```
+
+**Linux (cron)** — `crontab -e`, then add (Mondays 09:00; fields are
+minute hour day-of-month month day-of-week):
+
+```cron
+0 9 * * 1 cd /path/to/spendlens && ./venv/bin/python fetch_statements.py --parse >> data/fetch.log 2>&1
+```
+
+Check `data/fetch.log` after the first scheduled run to confirm it
+worked; the log is under the git-ignored `data/` folder.
+
+## Statements view, payment status & month-end report
+
+The **Statements** page shows the latest statement per card — total
+due, minimum due, due date, days left (or days overdue) — plus the
+full statement history. Overview's **Due Soon** uses the same data
+and drops bills it is confident are paid.
+
+Payment status is a heuristic, because a bill payment only becomes
+visible once a later statement listing it has been parsed:
+
+- **paid** — payment rows (typed `payment`, or credit rows whose
+  description reads like a payment) allocated to the statement cover
+  the total due. Payments are matched oldest-bill-first per card, so
+  one payment never settles two statements.
+- **partially paid** — some payment matched, less than the total due;
+  the remaining amount is shown.
+- **unpaid** — no payment matched *and* parsed data covers past the
+  due date, so a payment would have been seen by now.
+- **unknown** — no total due was extracted, or no payment has been
+  seen yet and the data does not cover past the due date. Unknown
+  does **not** mean unpaid — the payment may simply not be in a
+  parsed statement yet.
+
+**Month-end report** — a markdown summary for one month (net/gross
+spend with credits netted, category and card breakdowns, top
+merchants, latest statement per card with payment status), written
+to `data/reports/spendlens-YYYY-MM.md` (git-ignored; override the
+folder with `REPORTS_FOLDER`):
+
+```bash
+python report.py                    # last complete month
+python report.py --month 2026-05    # a specific month
+python report.py --stdout           # print instead of writing a file
+```
+
+The Statements page can also generate/download it. To automate it,
+add a second scheduled job for the 1st of each month, e.g. cron:
+
+```cron
+0 9 1 * * cd /path/to/spendlens && ./venv/bin/python report.py >> data/fetch.log 2>&1
+```
+
+(launchd: same plist shape as above with `report.py` as the script
+and a `StartCalendarInterval` of `Day` 1, `Hour` 9, `Minute` 0.)
+
 ## PDF unlocking (manual alternative)
 
 Statements must be **unlocked/unencrypted** before parsing.
@@ -343,6 +461,10 @@ python parse.py --folder ./data/statements --force      # re-parse known files t
 python parse.py --folder ./data/statements --verbose    # DEBUG logging (which strategy won)
 python parse.py --folder ./data/statements --workers 8  # parallel parsing workers
 
+python fetch_statements.py --parse        # fetch + unlock + parse (schedule this; see above)
+python report.py                          # month-end markdown report -> data/reports/
+python report.py --month 2026-05 --stdout # print a specific month's report
+
 # Debug a single file without touching the DB:
 python -c "from backend.parser import test_parser; test_parser('data/statements/yourfile.pdf')"
 
@@ -357,7 +479,10 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | Method | Route | Description |
 |---|---|---|
 | GET | `/api/summary` | Totals, savings rate, card count, date range, `due_soon` payments |
-| GET | `/api/statements` | Statement records with reconciliation status (optional `card` filter) |
+| GET | `/api/statements` | Statement records with reconciliation + payment status (optional `card` filter) |
+| GET | `/api/statements/latest` | Latest statement per card with payment status, soonest due first |
+| GET | `/api/reports/monthly?month=YYYY-MM` | Month-end markdown report (download; default last complete month) |
+| POST | `/api/reports/monthly?month=YYYY-MM` | Generate the report and write it to `data/reports/` |
 | GET | `/api/transactions` | Filter by `card`, `category`, `month`, `q`, amount, `excluded`; paginated |
 | GET | `/api/categories` | Per-category totals, % of total/income, MoM change |
 | GET | `/api/monthly` | `{month, category, total}` rows for the stacked chart |
@@ -412,7 +537,7 @@ clone-and-re-parse flow above (or copying `data/spendlens.db` yourself).
 
 ## Privacy
 
-- `data/statements/`, `data/*.db`, and `.env` are git-ignored — PDFs, your transaction DB, and your API key stay local.
+- `data/statements/`, `data/reports/`, `data/*.db`, and `.env` are git-ignored — PDFs, your transaction DB, and your API key stay local.
 - No analytics, no telemetry, no outbound network calls from the backend (the only optional network call is to the Anthropic API, and only if you set `ANTHROPIC_API_KEY`).
 
 ## License

@@ -7,6 +7,7 @@ const LINKS = [
   { to: '/categories', label: 'Categories' },
   { to: '/monthly', label: 'Monthly' },
   { to: '/cards', label: 'Cards' },
+  { to: '/statements', label: 'Statements' },
   { to: '/merchants', label: 'Merchants' },
   { to: '/rewards', label: 'Rewards' },
   { to: '/emi', label: 'EMI' },

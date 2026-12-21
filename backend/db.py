@@ -11,9 +11,13 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 try:
-    from backend.txn_types import classify_transaction, is_credit_type, normalize_type
+    from backend.txn_types import (
+        classify_transaction, is_credit_type, is_payment_like, normalize_type,
+    )
 except ImportError:  # running from inside backend/
-    from txn_types import classify_transaction, is_credit_type, normalize_type
+    from txn_types import (
+        classify_transaction, is_credit_type, is_payment_like, normalize_type,
+    )
 
 # Resolve DB path from env, defaulting to ./data/spendlens.db relative to repo root.
 _DEFAULT_DB = os.path.join(
@@ -1113,38 +1117,246 @@ def get_statements(card=None, limit=None):
     finally:
         conn.close()
 
+# --------------------------------------------------------------------------- #
+# Statement payment status (paid / partial / unpaid / unknown heuristic)
+# --------------------------------------------------------------------------- #
+def _as_date(value):
+    """Parse an ISO date/datetime string to a date, or None."""
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _is_payment_row(row):
+    """True for bill-payment rows.
+
+    Primary signal is the typed ``txn_type == 'payment'`` from the
+    credits work. Fallback for rows stored before typing (or typed as
+    a generic credit): a credit whose description reads like a payment
+    ("PAYMENT RECEIVED", "BBPS", ...). Debits never count, so a
+    purchase that merely mentions "payment" is not a bill payment.
+    """
+    if normalize_type(row) == "payment":
+        return True
+    return bool(row.get("is_credit")) and is_payment_like(row.get("description"))
+
+
+def enrich_statements_with_payment_status(statements, transactions, today=None):
+    """Return copies of statement dicts with payment-status fields added.
+
+    Heuristic (a payment is only visible once a later statement that
+    lists it has been parsed, so absence of evidence is not evidence):
+
+    - Payment rows (see ``_is_payment_row``) are allocated per card,
+      oldest statement first: a payment can only settle a statement
+      whose period had already ended when the payment was made. One
+      payment is therefore never counted against two statements, and
+      an overpayment made during the next statement's period does not
+      roll forward either — that statement's total due already nets
+      the credit balance. (Excess only rolls when the payment was
+      made after the next statement's period ended too, i.e. both
+      bills were already issued.)
+    - ``paid``    allocated payments cover ``total_due`` (within a
+      small rounding tolerance), or nothing was due.
+    - ``partial`` some payment allocated, but less than ``total_due``.
+    - ``unpaid``  no payment allocated *and* the parsed data covers
+      past the due date (a later transaction or statement period for
+      the card), so a payment would have been seen by now.
+    - ``unknown`` no ``total_due``, or no payment seen but the data
+      does not yet cover past the due date — the payment may simply
+      not be in a parsed statement yet.
+
+    Added fields: ``payment_status``, ``amount_paid``,
+    ``amount_remaining`` (None when total_due is unknown),
+    ``payment_count``, ``last_payment_date``, ``days_until``
+    (negative when past due; None without a due date) and
+    ``is_overdue`` (past due and not paid).
+    """
+    today = _as_date(today) or date.today()
+    enriched = [dict(s) for s in statements]
+
+    payments_by_card = {}
+    latest_txn_by_card = {}
+    for t in transactions:
+        card = t.get("card")
+        txn_date = _as_date(t.get("date"))
+        if not card or txn_date is None:
+            continue
+        if card not in latest_txn_by_card or txn_date > latest_txn_by_card[card]:
+            latest_txn_by_card[card] = txn_date
+        if _is_payment_row(t):
+            payments_by_card.setdefault(card, []).append(
+                (txn_date, abs(float(t.get("amount") or 0)))
+            )
+    for card_payments in payments_by_card.values():
+        card_payments.sort()
+
+    # Latest statement-period end seen per card: data coverage for the
+    # unpaid check even when the later statement had no transactions.
+    latest_period_end_by_card = {}
+    for stmt in enriched:
+        card = stmt.get("card")
+        period_end = _as_date(stmt.get("period_end"))
+        if card and period_end:
+            if (card not in latest_period_end_by_card
+                    or period_end > latest_period_end_by_card[card]):
+                latest_period_end_by_card[card] = period_end
+
+    # Allocate payments oldest-statement-first within each card.
+    by_card = {}
+    for stmt in enriched:
+        by_card.setdefault(stmt.get("card"), []).append(stmt)
+    for card, card_statements in by_card.items():
+        ordered = sorted(
+            card_statements,
+            key=lambda s: (
+                _as_date(s.get("period_end")) or _as_date(s.get("due_date"))
+                or date.min,
+                s.get("id") or 0,
+            ),
+        )
+        payments = list(payments_by_card.get(card, []))
+        for stmt in ordered:
+            period_end = _as_date(stmt.get("period_end"))
+            total_due = stmt.get("total_due")
+            allocated = 0.0
+            count = 0
+            last_payment = None
+            if period_end is not None and total_due is not None:
+                remaining_payments = []
+                for pay_date, amount in payments:
+                    # A payment made during (or before) the statement
+                    # period settles an earlier bill, not this one.
+                    if pay_date <= period_end:
+                        remaining_payments.append((pay_date, amount))
+                        continue
+                    needed = float(total_due) - allocated
+                    if needed <= 0:
+                        remaining_payments.append((pay_date, amount))
+                        continue
+                    take = min(amount, needed)
+                    allocated += take
+                    count += 1
+                    last_payment = pay_date
+                    if amount > take:  # excess rolls to the next statement
+                        remaining_payments.append((pay_date, amount - take))
+                payments = remaining_payments
+            stmt["_allocated"] = allocated
+            stmt["_payment_count"] = count
+            stmt["_last_payment_date"] = last_payment
+
+    for stmt in enriched:
+        total_due = stmt.get("total_due")
+        allocated = stmt.pop("_allocated", 0.0)
+        stmt["payment_count"] = stmt.pop("_payment_count", 0)
+        last_payment = stmt.pop("_last_payment_date", None)
+        stmt["last_payment_date"] = (
+            last_payment.isoformat() if last_payment else None
+        )
+        stmt["amount_paid"] = round(allocated, 2)
+        due = _as_date(stmt.get("due_date"))
+        stmt["days_until"] = (due - today).days if due else None
+
+        if total_due is None:
+            status = "unknown"
+            stmt["amount_remaining"] = None
+        elif float(total_due) <= 0:
+            status = "paid"
+            stmt["amount_remaining"] = 0.0
+        else:
+            tolerance = max(1.0, float(total_due) * 0.001)
+            stmt["amount_remaining"] = round(
+                max(float(total_due) - allocated, 0.0), 2
+            )
+            if allocated >= float(total_due) - tolerance:
+                status = "paid"
+            elif allocated > 0:
+                status = "partial"
+            elif due is not None and (
+                (latest_txn_by_card.get(stmt.get("card")) or date.min) > due
+                or (latest_period_end_by_card.get(stmt.get("card"))
+                    or date.min) > due
+            ):
+                # Data covers past the due date and no payment showed
+                # up: genuinely unpaid (as far as parsed data shows).
+                status = "unpaid"
+            else:
+                status = "unknown"
+        stmt["payment_status"] = status
+        stmt["is_overdue"] = bool(
+            due is not None and due < today and status != "paid"
+        )
+    return enriched
+
+
+def get_statements_with_payment_status(card=None, today=None):
+    """All statements (newest due date first) with payment status.
+
+    Allocation runs over every statement of a card even when ``card``
+    filters the result, so a payment is never double-counted.
+    """
+    enriched = enrich_statements_with_payment_status(
+        get_statements(), all_transactions(), today=today
+    )
+    if card:
+        enriched = [s for s in enriched if s.get("card") == card]
+    return enriched
+
+
+def get_latest_statement_per_card(today=None):
+    """Latest statement per card with payment status, soonest due first.
+
+    "Latest" is by due date (falling back to period end / statement
+    month), matching the Due Soon ordering. Cards whose statements
+    carry no due date at all are included last rather than dropped —
+    the Statements view should show every card we know about.
+    """
+    latest = {}
+    for stmt in get_statements_with_payment_status(today=today):
+        card = stmt.get("card")
+        if not card:
+            continue
+        key = (
+            stmt.get("due_date") or "",
+            stmt.get("period_end") or "",
+            stmt.get("statement_month") or "",
+            stmt.get("id") or 0,
+        )
+        current = latest.get(card)
+        if current is None or key > current[0]:
+            latest[card] = (key, stmt)
+    rows = [stmt for _, stmt in latest.values()]
+    rows.sort(key=lambda s: (s.get("due_date") is None, s.get("due_date") or "",
+                             s.get("card") or ""))
+    return rows
+
 
 def get_due_soon(limit=5, today=None, overdue_days=30):
     """Next payments due: latest statement per card, soonest due date first.
 
     Includes statements due up to ``overdue_days`` ago (recently overdue is
     still actionable; older ones are assumed settled/superseded). Each row
-    gains ``days_until`` (negative when overdue).
+    carries ``days_until`` (negative when overdue), ``is_overdue`` and the
+    payment-status fields. Statements the heuristic is confident are
+    ``paid`` are dropped — there is nothing left to chase; partial,
+    unpaid and unknown stay, since unknown may still need paying.
     """
-    today = today or date.today()
-    if isinstance(today, str):
-        today = date.fromisoformat(today)
+    today = _as_date(today) or date.today()
     cutoff = (today - timedelta(days=overdue_days)).isoformat()
-    latest = {}
-    for stmt in get_statements():
-        card = stmt.get("card")
-        if not card or not stmt.get("due_date"):
-            continue
-        current = latest.get(card)
-        if current is None or stmt["due_date"] > current["due_date"]:
-            latest[card] = stmt
-    due = [s for s in latest.values() if s["due_date"] >= cutoff]
+    due = [
+        s for s in get_latest_statement_per_card(today=today)
+        if s.get("due_date") and s["due_date"] >= cutoff
+        and s.get("payment_status") != "paid"
+    ]
     due.sort(key=lambda s: s["due_date"])
-    out = []
-    for stmt in due[: int(limit)]:
-        row = dict(stmt)
-        try:
-            row["days_until"] = (date.fromisoformat(stmt["due_date"]) - today).days
-        except ValueError:
-            row["days_until"] = None
-        out.append(row)
-    return out
-
+    return due[: int(limit)]
 
 # --------------------------------------------------------------------------- #
 # Cards (first-class entities: limits, fees, waiver, points, reward rates)

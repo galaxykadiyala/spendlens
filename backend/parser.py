@@ -20,7 +20,7 @@ Public surface used by the rest of the app:
 import os
 import re
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pdfplumber
 
@@ -69,6 +69,22 @@ SKIP_KEYWORDS = [
     "reward points summary", "previous balance", "available credit", "credit limit",
     "statement summary", "amount due", "finance charge summary",
     "mer emi", "consolidated fcy markup",
+    # Summary-box rows that carry a date and a large amount and otherwise
+    # leak in as giant "transactions" (limits, balances brought forward,
+    # section totals, points balances, loan/EMI outstanding summaries).
+    "balance brought forward", "balance carried forward", "balance b/f",
+    "balance c/f", "brought forward", "carried forward",
+    "available limit", "cash limit", "total limit", "limit utilised",
+    "limit utilized", "utilised limit", "utilized limit",
+    "total purchases", "total credits", "total debits", "total payments",
+    "total outstanding", "outstanding balance", "net outstanding",
+    "minimum due", "total due", "payment due date", "due date",
+    "points balance", "reward points balance", "closing points",
+    "opening points", "points earned", "points redeemed",
+    "principal outstanding", "loan outstanding", "emi outstanding",
+    "account summary", "transaction summary", "credit summary",
+    "statement date", "billing period", "statement period",
+    "valid thru", "valid through", "expiry date", "date of birth",
 ]
 
 # Bank detection markers, checked across the first 3 pages (upper-cased text).
@@ -792,6 +808,9 @@ def parse_rbl(pdf, card, statement_year):
 # --------------------------------------------------------------------------- #
 _INDUS_DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})')
 _INDUS_TERM_RE = re.compile(r'(\d{1,6})\s+([\d,]+\.\d{2})\s+(DR|CR)\s*$', re.IGNORECASE)
+# Payment-section rows often omit the points column entirely:
+#   "03/04/2026 PAYMENT RECEIVED MISCELLANEOUS 5,000.00 CR"
+_INDUS_TERM_NOPOINTS_RE = re.compile(r'([\d,]+\.\d{2})\s+(DR|CR)\s*$', re.IGNORECASE)
 _INDUS_CATEGORIES = sorted([
     "GROCERY & SUPERMARKET", "CONSUMER DURABLES", "CONSUMER ELECTRONICS",
     "FINANCIAL SERVICES", "APPAREL & ACCESSORIES", "HEALTH & WELLNESS",
@@ -840,7 +859,11 @@ def parse_indusind(pdf, card, statement_year):
             if not s:
                 continue
             low = s.lower()
-            if "purchases & cash transactions for" in low or "payment details for" in low:
+            if ("purchases & cash transactions" in low
+                    or "payment details" in low
+                    or "payments & credits" in low
+                    or "credits & payments" in low
+                    or "payment & credit details" in low):
                 in_txn = True
                 buffer = []
                 continue
@@ -860,13 +883,17 @@ def parse_indusind(pdf, card, statement_year):
 
             combined = " ".join(buffer)
             term = _INDUS_TERM_RE.search(combined)
-            if not term:
-                continue
+            if term:
+                amount_raw, drcr = term.group(2), term.group(3).upper()
+            else:
+                term = _INDUS_TERM_NOPOINTS_RE.search(combined)
+                if not term:
+                    continue
+                amount_raw, drcr = term.group(1), term.group(2).upper()
             # Completed transaction.
             dm = _INDUS_DATE_RE.match(combined)
             date = parse_date(dm.group(1), statement_year) if dm else ""
-            drcr = term.group(3).upper()
-            amount = float(term.group(2).replace(",", ""))
+            amount = float(amount_raw.replace(",", ""))
             prefix = combined[dm.end():term.start()] if dm else combined[:term.start()]
             desc = _indusind_desc(prefix)
             buffer = []
@@ -892,6 +919,10 @@ _SC_SKIP_KEYWORDS = [
     "statement period", "payment due date", "credit limit", "cash limit",
     "making only the minimum", "disclaimer", "most important terms",
     "date description",  # header row
+    "balance brought forward", "balance carried forward", "brought forward",
+    "available limit", "total purchases", "total credits", "total debits",
+    "total outstanding", "outstanding balance", "account summary",
+    "transaction summary", "points balance", "minimum due", "total due",
 ]
 
 # Merchant-prefix noise to strip from SC descriptions (longest/most specific first).
@@ -1060,6 +1091,67 @@ def _icici_strip_columns(before_amt):
     return re.sub(r'(?:\s+\d[\d,]*\.?\d*)+\s*$', '', (before_amt or "")).strip()
 
 
+
+# Alternate ICICI layouts seen when the primary SerNo-anchored regex finds
+# nothing: date in DD-Mon-YYYY / DD/MM/YY form, no serial number, amount
+# with a currency marker or DR/CR suffix, or a trailing points column after
+# the amount. Only used as a fallback so the primary layout is untouched.
+_ICICI_ALT_DATE_RE = re.compile(
+    r"(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
+    r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r"[\s-]\d{2,4})",
+    re.IGNORECASE,
+)
+_ICICI_ALT_AMOUNT_RE = re.compile(
+    r"(?:₹|Rs\.?|INR)?\s*(-?[\d,]+\.\d{2})\s*(CR|DR)?"
+    r"(?:\s+\d[\d,]*)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_icici_fallback_lines(lines, card, statement_year):
+    rows = []
+    for raw in lines:
+        line = (raw or "").strip()
+        if not line or should_skip(line):
+            continue
+        low = line.lower()
+        if any(kw in low for kw in _ICICI_SKIP):
+            continue
+        dm = _ICICI_ALT_DATE_RE.search(line)
+        if not dm:
+            continue
+        date = parse_date(dm.group(1), statement_year)
+        if not date:
+            continue
+        rest = line[dm.end():].strip()
+        # Drop a leading serial/reference number column when present.
+        rest = re.sub(r"^\d{6,}\s+", "", rest)
+        am = _ICICI_ALT_AMOUNT_RE.search(rest)
+        if not am:
+            continue
+        amount = abs(float(am.group(1).replace(",", "")))
+        if amount <= 0:
+            continue
+        marker = (am.group(2) or "").upper()
+        is_credit = marker == "CR" or am.group(1).strip().startswith("-")
+        desc = _icici_strip_columns(rest[:am.start()])
+        desc = clean_description(desc.strip(" -|\t"))
+        if not desc or not any(ch.isalpha() for ch in desc):
+            continue
+        txn_type = classify_transaction(desc, is_credit)
+        rows.append({
+            "date": date,
+            "description": desc,
+            "raw_description": line,
+            "amount": amount,
+            "card": card,
+            "txn_type": txn_type,
+            "is_credit": is_credit_type(txn_type),
+        })
+    return dedup(rows)
+
+
 def parse_icici(pdf, card, statement_year):
     """ICICI Amazon Pay: line-based parser handling multi-line descriptions.
 
@@ -1148,7 +1240,18 @@ def parse_icici(pdf, card, statement_year):
             })
         i += 1
 
-    return dedup(transactions)
+    rows = dedup(transactions)
+    if rows:
+        return rows
+    # Primary layout matched nothing — try alternate row shapes, then
+    # generic table extraction, before declaring the statement empty.
+    rows = _parse_icici_fallback_lines(full_lines, card, statement_year)
+    if rows:
+        return rows
+    generic = _parse_bank(pdf, card, statement_year, clean_description)
+    for r in generic:
+        r.setdefault("card", card)
+    return dedup(generic)
 
 
 # Axis (Horizon One Glance / Amex Privilege). Layouts seen in the wild:
@@ -1161,14 +1264,23 @@ def parse_icici(pdf, card, statement_year):
 # detection now separates Horizon first (see DETECTION / detect_bank).
 _AXIS_DATE = (
     r"(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}"
-    r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\s-]\d{2,4})"
+    r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\s-]\d{2,4}"
+    r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+    r"|\d{1,2}/\d{1,2})"
+)
+# Summary sections that follow the transaction table; dated rows inside
+# them (loan/EMI/rewards summaries) are not transactions.
+_AXIS_STOP_SECTIONS = (
+    "rewards summary", "reward points summary", "emi summary",
+    "loan summary", "smart emi", "merchant emi", "gst summary",
+    "important information", "terms and conditions",
 )
 _AXIS_ROW_RE = re.compile(
     r"^(" + _AXIS_DATE + r")\s+"
     r"(?:(" + _AXIS_DATE + r")\s+)?"
     r"(.+?)\s+"
     r"(?:₹|Rs\.?|INR)?\s*(-?[\d,]+\.\d{2})\s*(DR|CR)?"
-    r"(?:\s+[\d,]+\.\d{2}\s*(?:DR|CR)?)?\s*$",
+    r"(?:\s+[\d,]+\.\d{2}\s*(?:DR|CR)?){0,2}\s*$",
     re.IGNORECASE,
 )
 
@@ -1180,12 +1292,18 @@ def _parse_axis_lines(text, card, statement_year=None):
         if not line or should_skip(line):
             continue
         low = line.lower()
+        if rows and any(sec in low for sec in _AXIS_STOP_SECTIONS):
+            break  # summary sections after the table: no more transactions
         if "transaction" in low and "description" in low and "amount" in low:
             continue  # column header
         m = _AXIS_ROW_RE.match(line)
         if not m:
             continue
         date = parse_date(m.group(1), statement_year)
+        if not date and statement_year:
+            # Year-less dates ("05 Apr", "05/04"): anchor to statement year.
+            date = parse_date(f"{m.group(1)} {statement_year}", statement_year) \
+                or parse_date(f"{m.group(1)}/{statement_year}", statement_year)
         if not date:
             continue
         desc = clean_description(m.group(3))
@@ -1711,8 +1829,25 @@ def extract_statement_summary(text, card=None):
     if period_end is None:
         period_end = statement_date
 
+    # Credit limit (for the amount sanity guard). Only lines that say
+    # "credit limit" without available/cash/utilised qualifiers; the
+    # largest such figure is the total limit when sub-limits are listed.
+    credit_limit = None
+    for line in text.splitlines():
+        low = line.lower()
+        if "credit limit" not in low:
+            continue
+        if any(q in low for q in ("available", "cash", "utilis", "utiliz")):
+            continue
+        amounts = [float(a.replace(",", ""))
+                   for a in re.findall(r"[\d,]+\.\d{2}", line)]
+        amounts = [a for a in amounts if a >= 10000]
+        if amounts:
+            credit_limit = max([credit_limit or 0] + amounts)
+
     month_source = period_end or statement_date
     return {
+        "credit_limit": credit_limit,
         "card": card,
         "no_transactions_text": bool(re.search(
             r"no\s+(?:transactions?|purchases?|activity)\b"
@@ -1747,7 +1882,73 @@ def diagnose_empty_statement(summary, transactions):
     return "unknown_empty"
 
 
-def build_statement_record(summary, transactions, card=None, source_file=None):
+
+def _apply_sanity_guards(txns, summary, source_file=""):
+    """Drop rows that cannot be real transactions; return (kept, warnings).
+
+    Two guards, both counted and reported rather than silent:
+    - amount above the statement's credit limit (summary/limit rows that
+      leaked through a bank parser; payments are exempt — an advance
+      payment can legitimately be large);
+    - date far outside the statement window (period ±45 days, or an
+      equivalent window around the statement/due/filename date) — these
+      are misread dates (validity, date of birth, reference numbers).
+    """
+    summary = summary or {}
+    warnings = []
+    kept = list(txns or [])
+
+    credit_limit = summary.get("credit_limit")
+    if credit_limit:
+        before = len(kept)
+        kept = [t for t in kept
+                if t.get("txn_type") == "payment"
+                or abs(float(t.get("amount") or 0)) <= float(credit_limit)]
+        dropped = before - len(kept)
+        if dropped:
+            warnings.append(
+                f"{dropped} row(s) dropped: amount above credit limit "
+                f"(likely summary/limit rows)")
+
+    def _d(iso):
+        try:
+            return datetime.strptime(iso, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return None
+
+    start = end = None
+    p_start, p_end = _d(summary.get("period_start")), _d(summary.get("period_end"))
+    s_date, due = _d(summary.get("statement_date")), _d(summary.get("due_date"))
+    if p_start and p_end and p_end >= p_start:
+        start, end = p_start - timedelta(days=45), p_end + timedelta(days=45)
+    elif s_date:
+        start, end = s_date - timedelta(days=75), s_date + timedelta(days=45)
+    elif p_end:
+        start, end = p_end - timedelta(days=75), p_end + timedelta(days=45)
+    elif due:
+        start, end = due - timedelta(days=95), due + timedelta(days=25)
+    else:
+        m = re.search(r"(20\d{2})-(\d{2})-(\d{2})", source_file or "")
+        if m:
+            anchor = _d("-".join(m.groups()))
+            if anchor:
+                start, end = anchor - timedelta(days=75), anchor + timedelta(days=45)
+    if start and end:
+        before = len(kept)
+        kept = [t for t in kept
+                if (_d(t.get("date")) is None
+                    or start <= _d(t.get("date")) <= end)]
+        dropped = before - len(kept)
+        if dropped:
+            warnings.append(
+                f"{dropped} row(s) dropped: date outside statement "
+                f"window {start.isoformat()} to {end.isoformat()} "
+                f"(likely misread dates)")
+    return kept, warnings
+
+
+def build_statement_record(summary, transactions, card=None, source_file=None,
+                           warnings=None):
     """Combine an extracted summary with parsed transactions + reconciliation.
 
     ``parsed_total`` is parsed net cost (net spend + fees + interest;
@@ -1804,6 +2005,8 @@ def build_statement_record(summary, transactions, card=None, source_file=None):
         "coverage_pct": coverage,
         "status": status,
         "empty_reason": diagnose_empty_statement(summary, txns),
+        "credit_limit": summary.get("credit_limit"),
+        "warnings": list(warnings or []),
     }
 
 
@@ -1816,6 +2019,11 @@ _NOISE_DATE_RE = re.compile(
 _NOISE_SUBSTR = (
     "net outstanding", "outstanding balance", "opening balance", "closing balance",
     "previous balance", "balance carried", "net amount due",
+    "balance brought", "brought forward", "carried forward",
+    "available limit", "cash limit", "credit limit", "total limit",
+    "total purchases", "total credits", "total debits", "total payments",
+    "points balance", "principal outstanding", "loan outstanding",
+    "minimum amount due", "total amount due", "amount due",
 )
 
 
@@ -1910,7 +2118,8 @@ def detect_and_parse(pdf_path):
     if not card:
         logger.error("Bank format not recognized: %s", os.path.basename(pdf_path))
         return {"transactions": [], "rewards": None, "statement": None,
-                "card": "", "empty_reason": "unrecognized_format"}
+                "card": "", "warnings": [],
+                "empty_reason": "unrecognized_format"}
 
     with pdfplumber.open(pdf_path) as pdf:
         head = ""
@@ -1933,9 +2142,11 @@ def detect_and_parse(pdf_path):
 
     source_file = os.path.basename(pdf_path)
     txns = []
+    noise_dropped = 0
     for r in raw_rows:
         desc = r["description"]
         if _is_noise_desc(desc):  # drop balances, statement dates, 'Convert' flags
+            noise_dropped += 1
             continue
         txn_type = normalize_type(r)
         cat = categorizer.categorize(desc)
@@ -1991,16 +2202,28 @@ def detect_and_parse(pdf_path):
     # Statement header summary + reconciliation. Header figures live on the
     # first pages; fall back to the full text for anything missing there.
     summary = extract_statement_summary(head, card=card)
-    if summary["total_due"] is None or summary["due_date"] is None:
+    if (summary["total_due"] is None or summary["due_date"] is None
+            or summary.get("credit_limit") is None
+            or summary.get("period_start") is None):
         fallback = extract_statement_summary(full_text, card=card)
         for key, value in fallback.items():
             if summary.get(key) is None and value is not None:
                 summary[key] = value
+    # Sanity guards: drop summary/limit rows above the credit limit and
+    # misread dates far outside the statement window, with warnings.
+    txns, warnings = _apply_sanity_guards(txns, summary, source_file)
+    if noise_dropped:
+        warnings.append(
+            f"{noise_dropped} summary/balance row(s) dropped")
+    for w in warnings:
+        logger.warning("%s: %s", source_file, w)
     statement = build_statement_record(summary, txns, card=card,
-                                       source_file=source_file)
+                                       source_file=source_file,
+                                       warnings=warnings)
 
     return {"transactions": txns, "rewards": rewards,
             "statement": statement, "card": card,
+            "warnings": warnings,
             "empty_reason": statement.get("empty_reason", "")}
 
 
@@ -2012,7 +2235,8 @@ def parse_file(pdf_path):
     """
     source_file = os.path.basename(pdf_path)
     result = {"ok": False, "card": None, "transactions": [], "rewards": None,
-              "statement": None, "error": None, "empty_reason": ""}
+              "statement": None, "error": None, "empty_reason": "",
+              "warnings": []}
     try:
         parsed = detect_and_parse(pdf_path)
         txns = parsed["transactions"]
@@ -2022,6 +2246,7 @@ def parse_file(pdf_path):
         result["card"] = (txns[0]["card"] if txns
                           else (parsed.get("card") or detect_bank(pdf_path) or None))
         result["empty_reason"] = parsed.get("empty_reason", "")
+        result["warnings"] = parsed.get("warnings", [])
         result["ok"] = True
     except Exception as exc:  # never crash the batch on one file
         result["error"] = str(exc)

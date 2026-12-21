@@ -155,8 +155,11 @@ BANKS = {
         "env": "PDF_PASSWORD_AXIS",
     },
     "federal": {
-        "senders": ["federalbank.co.in", "federal.bank.in",
-                    "federalbank.com"],
+        # "federalbank" as a bare substring covers every Federal domain
+        # variant (federalbank.co.in, mail.federalbank.co.in,
+        # federalbank.com, ...) in both IMAP FROM search and sender
+        # matching; the subject filter still requires a card marker.
+        "senders": ["federalbank", "federal.bank.in"],
         "filename_markers": ["federal", "fedone"],
         "env": "PDF_PASSWORD_FEDERAL",
     },

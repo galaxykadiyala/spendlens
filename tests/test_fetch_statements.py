@@ -396,7 +396,12 @@ def test_federal_card_subject_variants():
     # cover the card name/lines while account statements stay out.
     assert fs.bank_for_sender("alerts@federalbank.co.in") == "federal"
     assert fs.bank_for_sender("statements@federal.bank.in") == "federal"
+    assert fs.bank_for_sender("estatement@mail.federalbank.co.in") == "federal"
+    assert fs.bank_for_sender("estatement@federalbank.com") == "federal"
     for subject in (
+        # Galaxy's exact Federal subject: has the card marker, so the
+        # earlier miss was sender/search-side, not subject-side.
+        "Federal Bank One Credit Card statement for December 2026",
         "Your Federal Bank Credit Card Statement",
         "Your Federal One e-statement for November 2026",
         "Federal Bank Celesta Credit Card eStatement",

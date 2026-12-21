@@ -244,3 +244,90 @@ def test_misc_categorization_indian_merchants():
         misc += got == "Miscellaneous"
         assert got == expected, (desc, got)
     assert misc == 0
+
+
+def test_rent_platform_rows_never_emi():
+    # Rent rows are large, monthly, same-amount and often carry an EMI
+    # badge plus a long payment reference (which reads as a loan
+    # reference). None of that makes them instalments.
+    descs = [
+        "REDGIRRAFFE RENT EMI 123456789",
+        "RSP*REDGIRAFFE EMI 3/12",
+        "NOBROKER RENT PAYMENT EMI 987654321",
+        "NO BROKER EMI PRINCIPAL",
+        "RENTENPE EMI 12 MONTH EMI",
+        "RENT EN PE HOUSE RENT EMI 555444333",
+        "MAGICBRICKS RENT EMI 111222333",
+        "SOCIETY MAINTENANCE CHARGES EMI 123456",
+        "MONTHLY RENT EMI DEBIT",
+    ]
+    rows = [row(i + 1, f"2026-0{i % 3 + 1}-05", desc, 25000)
+            for i, desc in enumerate(descs)]
+    for r in rows:
+        assert detect_emi(r) is None, r["description"]
+    data = build_emi_plans(rows, today="2026-03-20")
+    assert data["plans"] == [] and data["possible_plans"] == []
+    assert data["summary"]["monthly_outflow"] == 0
+
+
+def test_rent_row_in_statement_emi_section_still_confirmed():
+    # The statement's own EMI section is ground truth and overrides the
+    # rent exclusion.
+    meta = detect_emi(row(1, "2026-02-05", "REDGIRRAFFE EMI", 25000,
+                          section="emi", emi_flag=1))
+    assert meta is not None and meta["confidence"] == "confirmed"
+    assert "statement EMI section" in meta["signals"]
+
+
+def test_recurring_same_amount_subscription_not_emi():
+    # Same amount every month + bare badge + subscription category:
+    # a subscription pattern, not an EMI — not even Possible.
+    rows = [row(i + 1, f"2026-0{i + 1}-10", "EXAMPLE STREAMING EMI", 499,
+                category="Subscriptions") for i in range(4)]
+    data = build_emi_plans(rows, today="2026-04-20")
+    assert data["plans"] == [] and data["possible_plans"] == []
+    # Without a rent/subscription category the same badge rows stay
+    # Possible for the user to judge — never confirmed on repetition.
+    rows = [row(i + 1, f"2026-0{i + 1}-10", "EXAMPLE STORE EMI", 499)
+            for i in range(4)]
+    data = build_emi_plans(rows, today="2026-04-20")
+    assert data["plans"] == [] and len(data["possible_plans"]) == 1
+
+
+def test_rent_categorization():
+    from backend.categorizer import categorize
+    for desc in ["REDGIRRAFFE RENT", "RSP*REDGIRAFFE BENGALURU IN",
+                 "NOBROKER RENT PAYMENT", "RENTENPE", "HOUSE RENT",
+                 "SOCIETY MAINTENANCE CHARGES"]:
+        assert categorize(desc)["category"] == "Rent", desc
+    # The platform's surcharge row is a fee, not rent.
+    assert categorize("REDGIRRAFFE RENT SURCHARGE FEE")["category"] == \
+        "Fees & Charges"
+
+
+def test_dismissed_confirmed_plan_stays_dismissed():
+    rows = [row(1, "2026-02-10", "EXAMPLE STORE EMI 1/12", 1000),
+            row(2, "2026-03-10", "EXAMPLE STORE EMI 2/12", 1000)]
+    data = build_emi_plans(rows, today="2026-03-20")
+    plan_id = data["plans"][0]["id"]
+    dismissed = build_emi_plans(rows, today="2026-03-20",
+                                reviews={plan_id: "dismissed"})
+    assert dismissed["plans"] == [] and dismissed["possible_plans"] == []
+    assert dismissed["summary"]["monthly_outflow"] == 0
+    # Plan id derives from card + merchant only, so the same dismissal
+    # applies after a re-parse that renumbers transaction ids.
+    reparsed = [dict(r, id=r["id"] + 100) for r in rows]
+    again = build_emi_plans(reparsed, today="2026-03-20",
+                            reviews={plan_id: "dismissed"})
+    assert again["plans"] == [] and again["possible_plans"] == []
+
+
+def test_emi_dismissal_survives_clear_all(tmp_path, monkeypatch):
+    # --clear wipes transactions for a re-parse; user EMI dismissals
+    # must survive it.
+    from backend import db
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "spendlens.db"))
+    db.init_db()
+    db.save_emi_review("exampleplanid", "dismissed")
+    db.clear_all()
+    assert db.get_emi_reviews() == {"exampleplanid": "dismissed"}

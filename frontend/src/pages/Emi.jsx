@@ -49,7 +49,7 @@ function PossiblePlans({ plans, onReview }) {
   )
 }
 
-function PlanCard({ plan }) {
+function PlanCard({ plan, onReview }) {
   const [open, setOpen] = useState(false)
   const progress = plan.tenure_months
     ? Math.min(100, Math.round((plan.instalments_seen / plan.tenure_months) * 100))
@@ -61,14 +61,23 @@ function PlanCard({ plan }) {
         plan.tenure_months ? ` of ${plan.tenure_months}` : ''
       } · since ${formatMonth(plan.first_seen.slice(0, 7))}`}
       action={
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-          className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:border-faint/60 hover:text-text"
-        >
-          {open ? 'Hide schedule' : 'Schedule'}
-        </button>
+        <span className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:border-faint/60 hover:text-text"
+          >
+            {open ? 'Hide schedule' : 'Schedule'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onReview(plan.id, 'dismissed')}
+            className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 font-sora text-sm text-muted transition-colors hover:text-text"
+          >
+            Not an EMI
+          </button>
+        </span>
       }
     >
       <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
@@ -272,7 +281,7 @@ export default function Emi() {
 
       <div className="mt-6 space-y-4">
         {plans.map((plan) => (
-          <PlanCard key={plan.id} plan={plan} />
+          <PlanCard key={plan.id} plan={plan} onReview={review} />
         ))}
       </div>
 
@@ -284,7 +293,9 @@ export default function Emi() {
         counter, tenure, principal/interest split or loan reference), and a
         bare EMI badge beside a large purchase there is ignored. Older
         statements without section information fall back to description
-        signals, badge-only rows appearing under Possible EMIs. Re-parse
+        signals, badge-only rows appearing under Possible EMIs. Rent
+        payments are never EMIs outside a statement EMI section, and
+        “Not an EMI” dismissals stay hidden across re-parses. Re-parse
         with --clear after upgrading so sections are tagged. Remaining
         figures are estimates; possible double counts are flagged for
         review and never excluded automatically.

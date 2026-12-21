@@ -32,7 +32,7 @@ CATEGORY_RULES = {
     'Kids': ['firstcry', 'ignited brain', 'ms kids', 'cuddly', 'hopscotch', 'babyhug', 'mamy poko', 'pampers', 'huggies', 'hamleys', 'toys'],
     'Insurance': ['acko', 'lic', 'insurance', 'star health', 'starhealth', 'pramerica', 'policybazaar', 'ditto insurance', 'digit insurance', 'go digit', 'bajaj allianz', 'hdfc ergo', 'icici lombard', 'niva bupa', 'care health', 'max life', 'hdfc life', 'sbi life', 'term insurance', 'health insurance'],
     'Investments': ['nps trust', 'mutual fund', 'sip', 'groww', 'smallcase', 'npsitpl', 'zerodha', 'upstox', 'kuvera', 'coin by zerodha', 'nps', 'ppf', 'et money', 'paytm money', 'angel one', 'dhan', 'indmoney'],
-    'Rent': ['rentenpe', 'rentpe', 'nobroker', 'housing.com rent', 'magicbricks rent', 'rentomojo', 'furlenco', 'nestaway', 'stanza living', 'oyo life', 'colive', 'zolo'],
+    'Rent': ['redgirraffe', 'redgiraffe', 'red giraffe', 'rentenpe', 'rent en pe', 'rentpe', 'nobroker', 'no broker', 'housing.com rent', 'magicbricks rent', 'rentomojo', 'furlenco', 'nestaway', 'stanza living', 'oyo life', 'colive', 'zolo', 'house rent', 'rent payment', 'monthly rent', 'society maintenance', 'maintenance charges'],
     'Fees & Charges': ['joining fee', 'annual fee', 'igst', 'surcharge', 'fuel surcharge', 'forex markup', 'rent surcharge', 'igst @', 'forex mark-up fee retail dcc', 'redemption fee - cp002279270', 'processing fee #1965508', 'cbdt'],
     'Donations': ['bharat vikas parishad', 'impact guru'],
 }
@@ -277,6 +277,11 @@ def categorize(description):
     except Exception:
         # DB may not be initialised yet during early parsing — fall through to rules.
         pass
+
+    # A rent-platform surcharge/fee row is a fee, not rent — check before
+    # the platform keywords in the Rent rules claim it.
+    if any("surcharge" in h for h in haystacks):
+        return {"category": "Fees & Charges", "confidence": 1.0}
 
     for category, keywords in CATEGORY_RULES.items():
         for kw in keywords:

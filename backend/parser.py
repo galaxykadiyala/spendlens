@@ -228,19 +228,151 @@ def dedup(transactions):
     Type is part of the key: a purchase and its same-day refund share date,
     description and amount but are opposite rows, not duplicates.
     """
-    seen = set()
+    seen = {}
     result = []
     for t in transactions:
         key = (t["date"], t["description"], t["amount"], normalize_type(t))
         if key not in seen:
-            seen.add(key)
+            seen[key] = t
             result.append(t)
+        elif t.get("section") == SECTION_EMI and seen[key].get("section") != SECTION_EMI:
+            # Same debit repeated in the EMI section: the statement's own
+            # placement wins over the main-table copy.
+            tag_section(seen[key], SECTION_EMI)
     return result
 
 
 def should_skip(text):
     low = (text or "").lower()
     return any(k in low for k in SKIP_KEYWORDS)
+
+
+# --------------------------------------------------------------------------- #
+# Statement sections — the statement's own ground truth for EMI rows.
+#
+# Banks print dedicated EMI/loan sections ("EMI Transactions", "Smart EMI
+# Loan Summary", "Instalment Schedule", ...) separate from the main
+# transaction table, and merely badge ordinary large purchases with an
+# "EMI" eligibility flag inside that main table. So every parsed row is
+# tagged with the section it was printed under: rows in an EMI section
+# are confirmed instalments, badge rows in the main table are not EMIs,
+# and rows with no section information fall back to description heuristics
+# in backend.emi.
+# --------------------------------------------------------------------------- #
+SECTION_TRANSACTIONS = "transactions"
+SECTION_EMI = "emi"
+SECTION_OTHER = "other"
+
+_EMI_SECTION_RE = re.compile(
+    r"\b(?:smart\s+emi|merchant\s+emi|emi|instal{1,2}ment|loan)\b"
+    r"[^0-9]{0,40}\b(?:transactions?|details?|summary|schedule|statement|account)\b"
+    r"|\b(?:transactions?|details?|summary|schedule)\b[^0-9]{0,20}\b(?:emi|loan)\b"
+    r"|\b(?:smart|merchant)\s+emi\b",
+    re.IGNORECASE,
+)
+_MAIN_SECTION_RE = re.compile(
+    r"\btransaction\s+(?:details|history|statement)\b"
+    r"|\b(?:domestic|international)\s+transactions?\b"
+    r"|\bpurchases\b[^0-9]{0,30}\b(?:transactions?|debits?)\b"
+    r"|\bpayments?\s+(?:details|&\s*credits?)\b"
+    r"|\bcredits?\s*&\s*payments?\b"
+    r"|\bthe month gone by\b|\baccount activity\b"
+    r"|\bstatement of transactions?\b|^\s*transactions?\s*:?\s*$",
+    re.IGNORECASE,
+)
+_OTHER_SECTION_RE = re.compile(
+    r"\brewards?\b[^0-9]{0,30}\b(?:summary|points)\b"
+    r"|\b(?:gst|cash\s?back|finance charge|transaction|account|credit)\s+summary\b"
+    r"|\bimportant information\b|\bterms and conditions\b"
+    r"|\bspending pattern\b|\bschedule of charges\b"
+    r"|\bmost important terms\b",
+    re.IGNORECASE,
+)
+# Marketing lines that mention EMI but open no section.
+_EMI_PROMO_RE = re.compile(
+    r"eligible|offer|convert your|pre-?approved|apply now", re.IGNORECASE)
+
+
+def classify_section_header(line):
+    """Return the section a header line opens, or None if not a header.
+
+    A header is a short line with no amount and no leading date — a
+    transaction row that merely mentions EMI/loan never qualifies.
+    """
+    s = clean_description(line)
+    if not s or len(s) > 90:
+        return None
+    if _AMOUNT_TOKEN.search(s) or _DATE_RE.match(s):
+        return None
+    if _EMI_PROMO_RE.search(s):
+        return None
+    if _EMI_SECTION_RE.search(s):
+        return SECTION_EMI
+    if _OTHER_SECTION_RE.search(s):
+        return SECTION_OTHER
+    if _MAIN_SECTION_RE.search(s):
+        return SECTION_TRANSACTIONS
+    return None
+
+
+class SectionTracker:
+    """Tracks the statement section as lines stream past.
+
+    ``feed(line)`` returns the newly opened section when the line is a
+    header, else None; ``section`` is the current section ("" until the
+    first header is seen, i.e. unknown). ``tag(row)`` stamps a parsed
+    transaction dict with ``section`` and ``emi_flag`` (1 in an EMI
+    section, 0 in a known non-EMI section, None when unknown).
+    """
+
+    def __init__(self):
+        self.section = ""
+
+    def feed(self, line):
+        opened = classify_section_header(line)
+        if opened:
+            self.section = opened
+        return opened
+
+    def tag(self, row):
+        return tag_section(row, self.section)
+
+
+def tag_section(row, section):
+    """Stamp section/emi_flag on a transaction dict and return it."""
+    row["section"] = section or ""
+    row["emi_flag"] = (1 if section == SECTION_EMI
+                       else 0 if section else None)
+    return row
+
+
+# Rows inside a summary-style EMI section (HDFC/Axis loan summaries) are
+# only captured when they carry an instalment signal — the rest of that
+# table is outstanding/tenure summary figures, not debits.
+_EMI_SECTION_ROW_RE = re.compile(
+    r"\bprincipal\b|\binterest\b|\binstal{1,2}ment\b|\bconversion\b"
+    r"|\bforeclos|\bprepay|\bemi\s+(?:debit|due|payment)\b"
+    r"|\bemi\b[^0-9]{0,12}\d{1,2}\s*(?:/|of)\s*\d{1,2}\b",
+    re.IGNORECASE,
+)
+_EMI_SUMMARY_ROW_RE = re.compile(
+    r"outstanding|balance|limit|tenure|remaining|total", re.IGNORECASE)
+
+
+def _emi_section_row_ok(text):
+    """True if an EMI-summary-section row is an instalment debit, not a
+    summary figure. Summary wording (outstanding/balance/tenure/...)
+    vetoes a bare principal/interest label — "PRINCIPAL OUTSTANDING" is
+    a balance, not a debit — unless the row carries debit wording, a
+    counter, a conversion or a foreclosure."""
+    text = text or ""
+    if _EMI_SUMMARY_ROW_RE.search(text):
+        return bool(re.search(
+            r"\bconversion\b|\bforeclos|\bprepay"
+            r"|\bemi\s+(?:debit|due|payment)\b"
+            r"|\bemi\b[^0-9]{0,12}\d{1,2}\s*(?:/|of)\s*\d{1,2}\b",
+            text, re.IGNORECASE))
+    return bool(_EMI_SECTION_ROW_RE.search(text))
 
 
 def _statement_year_from_text(text):
@@ -271,7 +403,7 @@ def _find_amount(text):
 # --------------------------------------------------------------------------- #
 # Extraction strategies
 # --------------------------------------------------------------------------- #
-def _row_from_text(line, statement_year, clean_desc):
+def _row_from_text(line, statement_year, clean_desc, section=""):
     """Build a transaction dict from a single text line, or None to skip it."""
     if should_skip(line):
         return None
@@ -295,11 +427,11 @@ def _row_from_text(line, statement_year, clean_desc):
     if not desc:
         return None
     txn_type = classify_transaction(desc, is_credit)
-    return {"date": date, "description": desc, "amount": amount,
-            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}
+    return tag_section({"date": date, "description": desc, "amount": amount,
+            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}, section)
 
 
-def _row_from_cells(cells, statement_year, clean_desc):
+def _row_from_cells(cells, statement_year, clean_desc, section=""):
     """Build a transaction dict from one extracted table row, or None to skip."""
     text_cells = [str(c).strip() for c in cells if c is not None and str(c).strip()]
     if not text_cells:
@@ -351,8 +483,40 @@ def _row_from_cells(cells, statement_year, clean_desc):
     if not desc:
         return None
     txn_type = classify_transaction(desc, is_credit)
-    return {"date": date, "description": desc, "amount": amount,
-            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}
+    return tag_section({"date": date, "description": desc, "amount": amount,
+            "txn_type": txn_type, "is_credit": is_credit_type(txn_type)}, section)
+
+
+def _line_sections(pdf):
+    """(normalized line, section) pairs from page text, in order.
+
+    Lets table-extracted rows (which carry no line context) inherit the
+    section their description was printed under.
+    """
+    tracker = SectionTracker()
+    pairs = []
+    for page in pdf.pages:
+        try:
+            text = page.extract_text() or ""
+        except Exception:
+            continue
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            tracker.feed(line)
+            pairs.append((clean_description(line).upper(), tracker.section))
+    return pairs
+
+
+def _section_for_description(desc, line_sections):
+    """Section of the first text line containing the description, else ""."""
+    needle = clean_description(desc).upper()
+    if len(needle) < 4:
+        return ""
+    for line, section in line_sections:
+        if needle in line:
+            return section
+    return ""
 
 
 def _parse_bank(pdf, card, statement_year, clean_desc):
@@ -361,7 +525,9 @@ def _parse_bank(pdf, card, statement_year, clean_desc):
     `clean_desc` is the bank-specific description cleaner. The pdf object is
     owned by the caller's ``with`` block; this function only reads from it.
     """
-    # Strategy A — table extraction across all pages.
+    # Strategy A — table extraction across all pages. Table rows inherit
+    # their statement section from the page text (see _line_sections).
+    line_sections = _line_sections(pdf)
     rows = []
     for page in pdf.pages:
         try:
@@ -376,11 +542,14 @@ def _parse_bank(pdf, card, statement_year, clean_desc):
                 except Exception:
                     r = None  # bad row → skip, never crash
                 if r:
+                    tag_section(r, _section_for_description(
+                        r["description"], line_sections))
                     rows.append(r)
     strategy = "table"
 
     # Strategy B — raw text fallback if tables yielded nothing.
     if not rows:
+        tracker = SectionTracker()
         for page in pdf.pages:
             try:
                 txt = page.extract_text() or ""
@@ -390,8 +559,10 @@ def _parse_bank(pdf, card, statement_year, clean_desc):
             for line in txt.splitlines():
                 if not line.strip():
                     continue
+                tracker.feed(line)
                 try:
-                    r = _row_from_text(line, statement_year, clean_desc)
+                    r = _row_from_text(line, statement_year, clean_desc,
+                                       tracker.section)
                 except Exception:
                     r = None
                 if r:
@@ -416,9 +587,12 @@ _HDFC_DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})\s*\|?\s*(?:\d{1,2}:\d{2})?\s*(
 _HDFC_AMOUNT_RE = re.compile(r'([+\-])?\s*[C₹]\s*([\d,]+\.\d{2})(?:\s+l)?\s*$', re.IGNORECASE)
 # Once any of these summary sections begins, no more transactions follow — their
 # dates/amounts (loan rows, reward tables) must not be parsed as spends.
+# Non-EMI summary sections: no transactions follow. The Smart/Merchant EMI
+# loan summaries are NOT stops any more — they open the EMI section, whose
+# instalment rows (principal/interest/conversion/foreclosure) are captured
+# and tagged; pure summary figures inside are skipped.
 _HDFC_STOP = [
-    "rewards program points summary", "smart emi loan summary",
-    "merchant emi loan summary", "cash back summary", "gst summary",
+    "rewards program points summary", "cash back summary", "gst summary",
 ]
 
 
@@ -431,6 +605,7 @@ def parse_hdfc(pdf, card, statement_year):
     """
     rows = []
     stop = False
+    tracker = SectionTracker()
     for page in pdf.pages:
         if stop:
             break
@@ -447,6 +622,10 @@ def parse_hdfc(pdf, card, statement_year):
             if any(k in low for k in _HDFC_STOP):
                 stop = True
                 break
+            if tracker.feed(s):
+                continue  # section header (incl. EMI loan summary)
+            if tracker.section == SECTION_EMI and not _emi_section_row_ok(s):
+                continue  # loan-summary figure, not an instalment debit
 
             m = _HDFC_DATE_RE.match(s)
             if not m:
@@ -474,7 +653,7 @@ def parse_hdfc(pdf, card, statement_year):
             if not desc:
                 continue
             txn_type = classify_transaction(desc, is_credit)
-            rows.append({
+            rows.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": s,
@@ -482,7 +661,7 @@ def parse_hdfc(pdf, card, statement_year):
                 "card": card,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, tracker.section))
     return dedup(rows)
 
 
@@ -502,6 +681,7 @@ def parse_hdfc_yearend(pdf, card, statement_year):
     """
     transactions = []
     full_text = ""
+    tracker = SectionTracker()
     for page in pdf.pages:
         try:
             text = page.extract_text() or ""
@@ -509,6 +689,7 @@ def parse_hdfc_yearend(pdf, card, statement_year):
             continue
         full_text += text
         for line in text.splitlines():
+            tracker.feed(line)
             m = _HDFC_YE_DATE_RE.match(line.strip())
             if not m:
                 continue
@@ -528,7 +709,7 @@ def parse_hdfc_yearend(pdf, card, statement_year):
             # Classify on the raw description: cleanup strips trailing
             # words (e.g. RECEIVED) that carry the payment signal.
             txn_type = classify_transaction(desc_raw, is_credit)
-            transactions.append({
+            transactions.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": line.strip(),
@@ -536,7 +717,7 @@ def parse_hdfc_yearend(pdf, card, statement_year):
                 "card": card,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, tracker.section))
 
     # Override the card name based on the card number in the statement.
     if "360886" in full_text:
@@ -606,6 +787,7 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
     lines = [l.strip() for l in text.split("\n") if l.strip()]
     transactions = []
     pending = []  # buffered description fragments seen before the current anchor
+    tracker = SectionTracker()
 
     def _is_skip(s):
         low = s.lower()
@@ -615,6 +797,13 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
     n = len(lines)
     while i < n:
         line = lines[i]
+
+        # Statement section header (main table / EMI section / other):
+        # tag following rows, never buffer the header as a fragment.
+        if tracker.feed(line):
+            pending = []
+            i += 1
+            continue
 
         # Header / footer / summary line — drop any buffered fragments at the boundary.
         if _is_skip(line):
@@ -664,7 +853,7 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
             if amount <= 0 or not date or not desc:
                 continue
             txn_type = classify_transaction(desc, dr.group(2).upper() == "CR")
-            transactions.append({
+            transactions.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": " ".join(raw_lines) if raw_lines else line,
@@ -672,7 +861,7 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
                 "card": card_name,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, tracker.section))
             continue
 
         # A bare date line (no amount yet) or a plain text fragment: buffer it as
@@ -686,6 +875,7 @@ def _parse_idfc_lines(text, card_name, statement_year=None):
 def parse_idfc(pdf, card, statement_year):
     """IDFC (Power+/Select): table extraction first, dedicated line parser as fallback."""
     # Strategy A — table extraction across all pages.
+    line_sections = _line_sections(pdf)
     rows = []
     for page in pdf.pages:
         try:
@@ -700,6 +890,8 @@ def parse_idfc(pdf, card, statement_year):
                 except Exception:
                     r = None
                 if r:
+                    tag_section(r, _section_for_description(
+                        r["description"], line_sections))
                     rows.append(r)
     strategy = "table"
 
@@ -746,6 +938,7 @@ def parse_rbl(pdf, card, statement_year):
     """
     rows = []
     in_txn = False
+    tracker = SectionTracker()
     for page in pdf.pages:
         try:
             text = page.extract_text() or ""
@@ -759,11 +952,18 @@ def parse_rbl(pdf, card, statement_year):
             low = s.lower()
             if _RBL_START in low:
                 in_txn = True
+                tracker.section = SECTION_TRANSACTIONS
+                continue
+            opened = tracker.feed(s)
+            if opened == SECTION_EMI:
+                in_txn = True  # EMI section rows are instalments
                 continue
             if not in_txn:
                 continue
-            if any(k in low for k in _RBL_STOP):
+            if opened == SECTION_OTHER or any(k in low for k in _RBL_STOP):
                 in_txn = False
+                continue
+            if tracker.section == SECTION_EMI and not _emi_section_row_ok(s):
                 continue
             if low.startswith("date") and "description" in low:
                 continue  # column header
@@ -787,7 +987,7 @@ def parse_rbl(pdf, card, statement_year):
                     and any(k in desc.lower() for k in _RBL_CREDIT_WORDS))
             )
             txn_type = classify_transaction(desc, is_credit)
-            rows.append({
+            rows.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": s,
@@ -795,7 +995,7 @@ def parse_rbl(pdf, card, statement_year):
                 "card": card,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, tracker.section))
     return dedup(rows)
 
 
@@ -848,6 +1048,7 @@ def parse_indusind(pdf, card, statement_year):
     rows = []
     in_txn = False
     buffer = []
+    tracker = SectionTracker()
     for page in pdf.pages:
         try:
             text = page.extract_text() or ""
@@ -865,6 +1066,16 @@ def parse_indusind(pdf, card, statement_year):
                     or "credits & payments" in low
                     or "payment & credit details" in low):
                 in_txn = True
+                tracker.section = SECTION_TRANSACTIONS
+                buffer = []
+                continue
+            opened = tracker.feed(s)
+            if opened == SECTION_EMI:
+                in_txn = True
+                buffer = []
+                continue
+            if opened == SECTION_OTHER:
+                in_txn = False
                 buffer = []
                 continue
             if not in_txn:
@@ -900,7 +1111,7 @@ def parse_indusind(pdf, card, statement_year):
             if amount <= 0 or not date or not desc:
                 continue
             txn_type = classify_transaction(desc, drcr == "CR")
-            rows.append({
+            rows.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": combined,
@@ -908,7 +1119,7 @@ def parse_indusind(pdf, card, statement_year):
                 "card": card,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, tracker.section))
     return dedup(rows)
 
 
@@ -983,6 +1194,7 @@ def parse_stanchart(pdf, card, statement_year):
     stop_parsing = False
     in_rewards_summary = False
     current_card_number = ""
+    tracker = SectionTracker()
 
     all_lines = []
     for page in pdf.pages:
@@ -995,6 +1207,7 @@ def parse_stanchart(pdf, card, statement_year):
 
     for line in all_lines:
         line_lower = line.lower()
+        tracker.feed(line)
 
         if "rewards points summary" in line_lower:
             stop_parsing = True
@@ -1054,7 +1267,7 @@ def parse_stanchart(pdf, card, statement_year):
             continue
         is_credit = (marker or "").upper() == "CR" or amount_str.strip().startswith("-")
         txn_type = classify_transaction(desc, is_credit)
-        transactions.append({
+        transactions.append(tag_section({
             "date": date,
             "description": desc,
             "raw_description": line,
@@ -1063,7 +1276,7 @@ def parse_stanchart(pdf, card, statement_year):
             "card_number": current_card_number,
             "txn_type": txn_type,
             "is_credit": is_credit_type(txn_type),
-        })
+        }, tracker.section))
 
     return dedup(transactions), rewards_list
 
@@ -1111,9 +1324,14 @@ _ICICI_ALT_AMOUNT_RE = re.compile(
 
 def _parse_icici_fallback_lines(lines, card, statement_year):
     rows = []
+    tracker = SectionTracker()
     for raw in lines:
         line = (raw or "").strip()
-        if not line or should_skip(line):
+        if not line:
+            continue
+        if tracker.feed(line):
+            continue
+        if should_skip(line):
             continue
         low = line.lower()
         if any(kw in low for kw in _ICICI_SKIP):
@@ -1140,7 +1358,7 @@ def _parse_icici_fallback_lines(lines, card, statement_year):
         if not desc or not any(ch.isalpha() for ch in desc):
             continue
         txn_type = classify_transaction(desc, is_credit)
-        rows.append({
+        rows.append(tag_section({
             "date": date,
             "description": desc,
             "raw_description": line,
@@ -1148,7 +1366,7 @@ def _parse_icici_fallback_lines(lines, card, statement_year):
             "card": card,
             "txn_type": txn_type,
             "is_credit": is_credit_type(txn_type),
-        })
+        }, tracker.section))
     return dedup(rows)
 
 
@@ -1169,9 +1387,17 @@ def parse_icici(pdf, card, statement_year):
             continue
         full_lines.extend(text.splitlines())
 
+    # Section in force at each line, so rows inherit where they were printed.
+    line_sections = []
+    _tracker = SectionTracker()
+    for _l in full_lines:
+        _tracker.feed(_l)
+        line_sections.append(_tracker.section)
+
     i = 0
     while i < len(full_lines):
         line = full_lines[i].strip()
+        row_section = line_sections[i]
         m = _ICICI_DATE_RE.search(line)
         if not m:
             i += 1
@@ -1229,7 +1455,7 @@ def parse_icici(pdf, card, statement_year):
             continue
         if date and desc:
             txn_type = classify_transaction(desc, is_credit)
-            transactions.append({
+            transactions.append(tag_section({
                 "date": date,
                 "description": desc,
                 "raw_description": line,
@@ -1237,7 +1463,7 @@ def parse_icici(pdf, card, statement_year):
                 "card": card,
                 "txn_type": txn_type,
                 "is_credit": is_credit_type(txn_type),
-            })
+            }, row_section))
         i += 1
 
     rows = dedup(transactions)
@@ -1268,11 +1494,12 @@ _AXIS_DATE = (
     r"|\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
     r"|\d{1,2}/\d{1,2})"
 )
-# Summary sections that follow the transaction table; dated rows inside
-# them (loan/EMI/rewards summaries) are not transactions.
+# Non-EMI summary sections that follow the transaction table; dated rows
+# inside them are not transactions. EMI/loan summary sections instead open
+# the EMI section: instalment rows there are captured and tagged, summary
+# figures skipped (see _emi_section_row_ok).
 _AXIS_STOP_SECTIONS = (
-    "rewards summary", "reward points summary", "emi summary",
-    "loan summary", "smart emi", "merchant emi", "gst summary",
+    "rewards summary", "reward points summary", "gst summary",
     "important information", "terms and conditions",
 )
 _AXIS_ROW_RE = re.compile(
@@ -1287,13 +1514,23 @@ _AXIS_ROW_RE = re.compile(
 
 def _parse_axis_lines(text, card, statement_year=None):
     rows = []
+    tracker = SectionTracker()
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if not line or should_skip(line):
+        if not line:
+            continue
+        opened = tracker.feed(line)
+        if opened == SECTION_OTHER and rows:
+            break  # trailing summary section: no more transactions
+        if opened:
+            continue  # section header (main table / EMI section / other)
+        if should_skip(line):
             continue
         low = line.lower()
         if rows and any(sec in low for sec in _AXIS_STOP_SECTIONS):
             break  # summary sections after the table: no more transactions
+        if tracker.section == SECTION_EMI and not _emi_section_row_ok(line):
+            continue  # loan-summary figure, not an instalment debit
         if "transaction" in low and "description" in low and "amount" in low:
             continue  # column header
         m = _AXIS_ROW_RE.match(line)
@@ -1317,7 +1554,7 @@ def _parse_axis_lines(text, card, statement_year=None):
         marker = (m.group(5) or "").upper()
         is_credit = marker == "CR" or m.group(4).strip().startswith("-")
         txn_type = classify_transaction(desc, is_credit)
-        rows.append({
+        rows.append(tag_section({
             "date": date,
             "description": desc,
             "raw_description": line,
@@ -1325,7 +1562,7 @@ def _parse_axis_lines(text, card, statement_year=None):
             "card": card,
             "txn_type": txn_type,
             "is_credit": is_credit_type(txn_type),
-        })
+        }, tracker.section))
     return rows
 
 
@@ -1371,6 +1608,7 @@ def _clean_currency_tail(desc):
 def _parse_lines(pdf, card, statement_year, normalise=None):
     """Line-based parse over all pages, then table/text fallback."""
     rows = []
+    tracker = SectionTracker()
     for page in pdf.pages:
         try:
             text = page.extract_text() or ""
@@ -1381,9 +1619,11 @@ def _parse_lines(pdf, card, statement_year, normalise=None):
             s = line.strip()
             if not s:
                 continue
+            tracker.feed(s)
             try:
                 r = _row_from_text(normalise(s) if normalise else s,
-                                   statement_year, _clean_currency_tail)
+                                   statement_year, _clean_currency_tail,
+                                   tracker.section)
             except Exception:
                 r = None  # bad row -> skip, never crash
             if r:
@@ -2176,6 +2416,8 @@ def detect_and_parse(pdf_path):
             "card_number": r.get("card_number", ""),
             "txn_type": txn_type,
             "is_credit": is_credit_type(txn_type),
+            "section": r.get("section", "") or "",
+            "emi_flag": r.get("emi_flag"),
         })
 
     # Reward points (never fails the parse). SC combines its per-sub-card rows

@@ -1,13 +1,17 @@
 """EMI detection and derived EMI plans for SpendLens.
 
-EMI detection is deliberately strict. A bare "EMI" token is NOT enough:
-several banks print an EMI badge/eligibility flag next to ordinary large
-purchases, so badge-only rows are merely *possible* EMIs, hidden from the
-plan list until the user confirms them. *Confirmed* instalments need an
-explicit signal — an instalment counter ("3/12", "03 of 12"), a tenure
-phrase, an EMI principal/interest component label, an EMI/loan account
-reference, or explicit instalment-debit wording. Amount size, repeated
-merchants and split-looking rows never qualify on their own. Plans are a
+EMI detection trusts the statement's own structure first. Rows printed
+under a dedicated EMI/loan section (``section == "emi"`` / ``emi_flag``
+set at parse time) are confirmed instalments even when the description
+carries no EMI wording; rows in the main transaction table are not EMIs
+on a bare badge token — several banks print an EMI eligibility flag next
+to ordinary large purchases there — and need an explicit signal (an
+instalment counter "3/12", a tenure phrase, a principal/interest
+component label, an EMI/loan account reference, or instalment-debit
+wording). Rows with no section information (parsed before section
+tagging) fall back to those description heuristics, badge-only rows
+being merely *possible*. Amount size, repeated merchants and
+split-looking rows never qualify on their own. Plans are a
 *derived view* over stored transactions — there
 is no separate ``emi_plans`` table to keep in sync, so exclusions and
 re-parses are reflected automatically.
@@ -83,6 +87,10 @@ _DEBIT_WORDING_RE = re.compile(
 _CONVERSION_RE = re.compile(
     r"\bEMI\s+CONVERSION\b|\bCONVERTED\s+TO\s+EMI\b"
     r"|\bCONVERSION\s+TO\s+EMI\b", re.IGNORECASE)
+# Closing an EMI early: a real debit that ends the plan.
+_FORECLOSURE_RE = re.compile(
+    r"\bFORECLOS|\bPREPAY|\bPRE-PAY|\b(?:EMI|LOAN)\s+CLOSURE\b",
+    re.IGNORECASE)
 
 # Tokens stripped before deriving the merchant name from an EMI description.
 _STRIP_RES = [
@@ -94,6 +102,7 @@ _STRIP_RES = [
     re.compile(r"\b\d{1,2}\s*(?:MONTHS?|MTH|MO)\b", re.IGNORECASE),
     re.compile(r"\bLOAN\b", re.IGNORECASE),
     re.compile(r"\bCONVERSION\b|\bCONVERTED\b", re.IGNORECASE),
+    re.compile(r"\bFORECLOSURE\b|\bFORECLOSED\b|\bPREPAYMENT\b", re.IGNORECASE),
 ]
 
 
@@ -129,25 +138,38 @@ def detect_emi(row):
     """Return EMI metadata for a transaction dict, or None if not EMI-related.
 
     Result: ``{merchant, component, instalment_no, tenure_months,
-    confidence, kind, signals}``. ``confidence`` is ``confirmed`` only
-    with an explicit signal (counter, tenure phrase, principal/interest
-    component label, loan-account reference, instalment-debit wording);
-    a bare EMI/instalment token — the badge banks print beside ordinary
-    large purchases — is ``possible``. ``kind`` is ``instalment`` or
-    ``conversion`` (a purchase converted to EMI; never an instalment
-    debit itself). Credit rows and EMI fees/reversals return None.
+    confidence, kind, signals, section}``. Statement structure wins:
+    a row from an EMI/loan section (``section == "emi"`` or ``emi_flag``
+    1) is ``confirmed`` with signal "statement EMI section" even without
+    EMI wording; a row known to be from the main table (``emi_flag`` 0)
+    needs an explicit description signal, a bare badge being ignored
+    entirely. Without section information, ``confirmed`` needs an
+    explicit signal (counter, tenure phrase, principal/interest label,
+    loan reference, instalment-debit wording) and a bare token is
+    ``possible``. ``kind`` is ``instalment``, ``conversion`` (a purchase
+    converted to EMI; never an instalment debit itself) or
+    ``foreclosure`` (closes the plan). Credit rows and EMI
+    fees/reversals return None.
     """
     if not row or row.get("is_credit"):
         return None
     description = row.get("description") or ""
     raw = row.get("raw_description") or ""
     text = f"{description} {raw}".strip()
-    if not (_EMI_RE.search(text) or _INSTALMENT_RE.search(text)):
+    section = (row.get("section") or "").strip().lower()
+    flag = row.get("emi_flag")
+    in_emi_section = section == "emi" or flag in (1, True, "1")
+    known_non_emi = (section in ("transactions", "other")
+                     or flag in (0, False, "0"))
+    has_token = bool(_EMI_RE.search(text) or _INSTALMENT_RE.search(text)
+                     or _FORECLOSURE_RE.search(text))
+    if not has_token and not in_emi_section:
         return None
     if re.search(r"EMI\s+(?:CONVERSION\s+)?(?:FEE|CHARGE|PROCESSING)",
                  text, re.IGNORECASE):
         return None
-    if _NON_INSTALMENT_RE.search(text) and not _CONVERSION_RE.search(text):
+    if (_NON_INSTALMENT_RE.search(text) and not _CONVERSION_RE.search(text)
+            and not in_emi_section):
         return None
 
     instalment_no, tenure = _counter(text)
@@ -155,6 +177,8 @@ def detect_emi(row):
         tenure = _tenure(text)
 
     signals = []
+    if in_emi_section:
+        signals.append("statement EMI section")
     if instalment_no:
         signals.append("instalment counter")
     if tenure and not instalment_no:
@@ -165,10 +189,25 @@ def detect_emi(row):
         signals.append("loan account reference")
     if _DEBIT_WORDING_RE.search(text):
         signals.append("instalment debit wording")
-    kind = "conversion" if _CONVERSION_RE.search(text) else "instalment"
-    if kind == "conversion":
+    if _FORECLOSURE_RE.search(text):
+        kind = "foreclosure"
+        signals.append("foreclosure")
+    elif _CONVERSION_RE.search(text) or (
+            in_emi_section and re.search(r"\bCONVERSION\b", text, re.IGNORECASE)):
+        kind = "conversion"
         signals.append("EMI conversion")
-    confidence = "confirmed" if signals else "possible"
+    else:
+        kind = "instalment"
+
+    explicit = [sig for sig in signals if sig != "statement EMI section"]
+    if in_emi_section or explicit:
+        confidence = "confirmed"
+    elif known_non_emi:
+        # Main-table badge row: the statement itself says this is an
+        # ordinary purchase, so it is not even a possible EMI.
+        return None
+    else:
+        confidence = "possible"
 
     component = "combined"
     for source in (description, raw):
@@ -188,6 +227,7 @@ def detect_emi(row):
         "confidence": confidence,
         "kind": kind,
         "signals": signals,
+        "section": section,
     }
 
 
@@ -342,6 +382,10 @@ def build_emi_plans(transactions, today=None, reviews=None):
         monthly_amount = schedule[-1]["amount"] if schedule else 0.0
         last_seen = max(r["date"] for r, _ in entries)
         recently_seen = (today - date.fromisoformat(last_seen)).days <= 62
+        foreclosed = any(m["kind"] == "foreclosure" for _, m in entries)
+        if foreclosed:
+            remaining = 0
+            remaining_basis = "foreclosure row in statement"
         if remaining == 0:
             status = "completed"
         elif remaining is not None or recently_seen:
@@ -357,6 +401,9 @@ def build_emi_plans(transactions, today=None, reviews=None):
             "confidence": confidence,
             "review": reviews.get(plan_id),
             "signals": sorted({sig for _, m in entries for sig in m["signals"]}),
+            "source": ("statement section" if any(
+                "statement EMI section" in m["signals"] for _, m in entries)
+                else "description signals"),
             "conversion_rows": [
                 {"transaction_id": r.get("id"), "date": r.get("date"),
                  "description": r.get("description"),

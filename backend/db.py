@@ -55,7 +55,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     is_credit INTEGER DEFAULT 0,
     excluded INTEGER DEFAULT 0,
     fingerprint TEXT DEFAULT '',
-    txn_type TEXT DEFAULT 'debit'
+    txn_type TEXT DEFAULT 'debit',
+    section TEXT DEFAULT '',
+    emi_flag INTEGER
 );
 CREATE TABLE IF NOT EXISTS statements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -174,6 +176,11 @@ _MIGRATIONS = [
     ("excluded", "excluded INTEGER DEFAULT 0"),
     ("fingerprint", "fingerprint TEXT DEFAULT ''"),
     ("txn_type", "txn_type TEXT DEFAULT 'debit'"),
+    # Statement section the row was printed under ("transactions"/"emi"/
+    # "other", "" when unknown) and the statement-native EMI flag
+    # (1 = EMI section, 0 = known non-EMI section, NULL = unknown).
+    ("section", "section TEXT DEFAULT ''"),
+    ("emi_flag", "emi_flag INTEGER"),
 ]
 
 # Columns added to `statements` after its introduction (same safe pattern).
@@ -649,8 +656,9 @@ def insert_transactions_detailed(rows):
                 "INSERT OR IGNORE INTO transactions "
                 "(date, description, raw_description, amount, card, category, "
                 " source_file, parsed_at, confidence, suggested_category, "
-                " card_number, is_credit, fingerprint, txn_type) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " card_number, is_credit, fingerprint, txn_type, section, "
+                " emi_flag) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     r.get("date"),
                     r.get("description"),
@@ -666,6 +674,8 @@ def insert_transactions_detailed(rows):
                     1 if is_credit_type(txn_type) else 0,
                     fingerprint,
                     txn_type,
+                    r.get("section", "") or "",
+                    r.get("emi_flag"),
                 ),
             )
             inserted += cur.rowcount

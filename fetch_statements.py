@@ -833,9 +833,17 @@ def record_body_statement(record):
 
 
 def hint_from_texts(texts):
+    """Window of text around the first "password" mention.
+
+    Format instructions often span several sentences (rule, then an
+    example), so capture a window rather than a single sentence.
+    """
     body = re.sub(r"\s+", " ", " ".join(texts))
-    m = re.search(r"[^.]{0,200}password[^.]{0,300}\.", body, re.IGNORECASE)
-    return m.group(0).strip() if m else ""
+    m = re.search(r"password", body, re.IGNORECASE)
+    if not m:
+        return ""
+    start = max(0, m.start() - 200)
+    return body[start:m.start() + 600].strip()
 
 
 def _card_label(bank, card):
@@ -1085,7 +1093,8 @@ def identity_from_env(env=None):
         return None
 
     def digits_for(suffix):
-        for key in (f"CARD_LAST6_{suffix}", f"CARD_LAST4_{suffix}"):
+        for key in (f"CARD_LAST8_{suffix}", f"CARD_LAST6_{suffix}",
+                    f"CARD_LAST4_{suffix}"):
             val = re.sub(r"\D", "", clean_env_value(env.get(key)))
             if val:
                 return val
@@ -1157,6 +1166,18 @@ def candidate_passwords(bank, identity, hint=None, card=None, subject=None,
     that bank contributes its digits (bounded). Candidates are secrets:
     never log them.
     """
+    return [cand for _label, cand in candidate_passwords_labeled(
+        bank, identity, hint=hint, card=card, subject=subject,
+        filename=filename)]
+
+
+def candidate_passwords_labeled(bank, identity, hint=None, card=None,
+                                subject=None, filename=None):
+    """Like candidate_passwords, but each entry is (family label, value).
+
+    Labels describe the format only (e.g. "DOB+last6") and are safe to
+    print in diagnostics; values are secrets and must never be logged.
+    """
     if not identity:
         return []
     if card is None:
@@ -1171,75 +1192,161 @@ def candidate_passwords(bank, identity, hint=None, card=None, subject=None,
             bank, identity, hint, digits, first, last, compact, d,
             f4u, f4l, l4u, l4l)
     seen, out = set(), []
-    for cand in ordered_all:
+    for label, cand in ordered_all:
         if cand and cand not in seen:
             seen.add(cand)
-            out.append(cand)
-    return out[:72]
+            out.append((label, cand))
+    return out[:96]
 
 
 def _candidates_for_digits(bank, identity, hint, digits, first, last,
                            compact, d, f4u, f4l, l4u, l4l):
-    last4, last6 = digits[-4:], digits[-6:]
+    last4, last6, last8 = digits[-4:], digits[-6:], digits[-8:]
+    c4u, c4l = compact[:4].upper(), compact[:4].lower()
+    f2u, f2l = first[:2].upper(), first[:2].lower()
 
     known = {
         # HDFC: first 4 letters of name (upper) + DDMM of DOB
-        "hdfc": [f4u + d["DDMM"], f4l + d["DDMM"]],
-        # HSBC: DOB DDMMYYYY + last 6 digits of card
-        "hsbc": [d["DDMMYYYY"] + last6, d["DDMMYYYY"] + last4],
+        "hdfc": [("name4-upper+DDMM", f4u + d["DDMM"]),
+                 ("name4-lower+DDMM", f4l + d["DDMM"])],
+        # HSBC India formats seen in statement mail over the years:
+        # DOB+last6, and the older last4 + name4(lower) + DDMM.
+        "hsbc": [("DOB+last6", d["DDMMYYYY"] + last6),
+                 ("DOB+last4", d["DDMMYYYY"] + last4),
+                 ("last4+name4-lower+DDMM", last4 + f4l + d["DDMM"]),
+                 ("last4+name4-upper+DDMM", last4 + f4u + d["DDMM"]),
+                 ("last4+compact-name4-lower+DDMM", last4 + c4l + d["DDMM"]),
+                 ("last6+DOB", last6 + d["DDMMYYYY"]),
+                 ("last4+DOB", last4 + d["DDMMYYYY"]),
+                 ("name2-lower+DDMM+last4", f2l + d["DDMM"] + last4),
+                 ("name2-upper+DDMM+last4", f2u + d["DDMM"] + last4),
+                 ("card-initials+last8", "HLCC" + last8),
+                 ("card-initials+last6", "HLCC" + last6)],
         # ICICI: first 4 letters of name (lower) + DDMM
-        "icici": [f4l + d["DDMM"], f4u + d["DDMM"]],
+        "icici": [("name4-lower+DDMM", f4l + d["DDMM"]),
+                  ("name4-upper+DDMM", f4u + d["DDMM"])],
         # Axis: first 4 letters of name (upper) + DDMM
-        "axis": [f4u + d["DDMM"], f4l + d["DDMM"]],
-        # IDFC FIRST / RBL / IndusInd / SC: DOB-led variants commonly used
-        "idfc": [d["DDMMYYYY"], f4u + d["DDMM"]],
-        "rbl": [f4u + d["DDMM"], d["DDMMYYYY"] + last4],
-        "indusind": [d["DDMMYYYY"] + last4, f4u + d["DDMM"]],
-        "sc": [d["DDMMYYYY"] + last4, f4u + d["DDMM"]],
-        "federal": [f4u + d["DDMM"], d["DDMMYYYY"]],
+        "axis": [("name4-upper+DDMM", f4u + d["DDMM"]),
+                 ("name4-lower+DDMM", f4l + d["DDMM"])],
+        # IDFC FIRST: reports vary by channel; cover the published
+        # name/DOB combinations plus card-digit combinations.
+        "idfc": [("name4-upper+DDMM", f4u + d["DDMM"]),
+                 ("name4-upper+DOB", f4u + d["DDMMYYYY"]),
+                 ("DOB", d["DDMMYYYY"]),
+                 ("name4-lower+DDMM", f4l + d["DDMM"]),
+                 ("name4-lower+DOB", f4l + d["DDMMYYYY"]),
+                 ("compact-name4-upper+DDMM", c4u + d["DDMM"]),
+                 ("surname4-upper+DDMM", l4u + d["DDMM"]),
+                 ("name4-upper+DDMMYY", f4u + d["DDMMYY"]),
+                 ("last4+DDMM", last4 + d["DDMM"]),
+                 ("DDMM+last4", d["DDMM"] + last4),
+                 ("name4-upper+last4", f4u + last4),
+                 ("last4+name4-lower+DDMM", last4 + f4l + d["DDMM"]),
+                 ("name4-upper+DDMM+last4", f4u + d["DDMM"] + last4),
+                 ("DOB+last4", d["DDMMYYYY"] + last4),
+                 ("last4+DOB", last4 + d["DDMMYYYY"]),
+                 ("DOB+last6", d["DDMMYYYY"] + last6)],
+        "rbl": [("name4-upper+DDMM", f4u + d["DDMM"]),
+                ("DOB+last4", d["DDMMYYYY"] + last4)],
+        "indusind": [("DOB+last4", d["DDMMYYYY"] + last4),
+                     ("name4-upper+DDMM", f4u + d["DDMM"])],
+        "sc": [("DOB+last4", d["DDMMYYYY"] + last4),
+               ("name4-upper+DDMM", f4u + d["DDMM"])],
+        "federal": [("name4-upper+DDMM", f4u + d["DDMM"]),
+                    ("DOB", d["DDMMYYYY"])],
     }
     generic = [
-        f4u + d["DDMM"], f4l + d["DDMM"], l4u + d["DDMM"], l4l + d["DDMM"],
-        first.upper() + d["DDMM"], first.lower() + d["DDMM"],
-        f4u + d["DDMMYYYY"], f4l + d["DDMMYYYY"],
-        d["DDMM"] + f4u, d["DDMM"] + f4l,
-        d["DDMMYYYY"], d["YYYYMMDD"], d["DDMMYY"],
-        d["DDMMYYYY"] + last4, d["DDMMYYYY"] + last6,
-        f4u + last4, f4l + last4, last4 + d["DDMM"],
-        compact.upper()[:4] + d["DDMMYY"],
-        first.capitalize() + d["DDMM"],
-        f4u + d["DDMMM"], d["DDMMM"] + f4u,
+        ("name4-upper+DDMM", f4u + d["DDMM"]),
+        ("name4-lower+DDMM", f4l + d["DDMM"]),
+        ("surname4-upper+DDMM", l4u + d["DDMM"]),
+        ("surname4-lower+DDMM", l4l + d["DDMM"]),
+        ("compact-name4-upper+DDMM", c4u + d["DDMM"]),
+        ("compact-name4-lower+DDMM", c4l + d["DDMM"]),
+        ("first-name-upper+DDMM", first.upper() + d["DDMM"]),
+        ("first-name-lower+DDMM", first.lower() + d["DDMM"]),
+        ("name4-upper+DOB", f4u + d["DDMMYYYY"]),
+        ("name4-lower+DOB", f4l + d["DDMMYYYY"]),
+        ("DDMM+name4-upper", d["DDMM"] + f4u),
+        ("DDMM+name4-lower", d["DDMM"] + f4l),
+        ("DOB", d["DDMMYYYY"]),
+        ("DOB-YYYYMMDD", d["YYYYMMDD"]),
+        ("DOB-DDMMYY", d["DDMMYY"]),
+        ("DOB+last4", d["DDMMYYYY"] + last4),
+        ("DOB+last6", d["DDMMYYYY"] + last6),
+        ("last4+DOB", last4 + d["DDMMYYYY"]),
+        ("last6+DOB", last6 + d["DDMMYYYY"]),
+        ("name4-upper+last4", f4u + last4),
+        ("name4-lower+last4", f4l + last4),
+        ("last4+DDMM", last4 + d["DDMM"]),
+        ("DDMM+last4", d["DDMM"] + last4),
+        ("last4+name4-lower+DDMM", last4 + f4l + d["DDMM"]),
+        ("last4+name4-upper+DDMM", last4 + f4u + d["DDMM"]),
+        ("name4-upper+DDMM+last4", f4u + d["DDMM"] + last4),
+        ("name4-lower+DDMM+last4", f4l + d["DDMM"] + last4),
+        ("name4-upper+DDMMYY", f4u + d["DDMMYY"]),
+        ("first-name-capitalised+DDMM", first.capitalize() + d["DDMM"]),
+        ("name4-upper+DDMMM", f4u + d["DDMMM"]),
+        ("DDMMM+name4-upper", d["DDMMM"] + f4u),
     ]
-    return hint_candidates(hint, identity, bank, digits=digits) + \
-        known.get(bank, []) + generic
+    # Only include digit-bearing candidates when digits are configured;
+    # otherwise they collapse to misleading duplicates of name/DOB forms.
+    if not digits:
+        generic = [(label, cand) for label, cand in generic
+                   if "last" not in label]
+        known = {b: [(label, cand) for label, cand in items
+                     if "last" not in label]
+                 for b, items in known.items()}
+    hint_labeled = [("email-hint", cand) for cand in
+                    hint_candidates(hint, identity, bank, digits=digits)]
+    return hint_labeled + known.get(bank, []) + generic
 
 
 def hint_candidates(hint, identity, bank, digits=None):
     """Parse a password-format hint from the statement email body.
 
     Recognises common phrasings, e.g. "first four letters of your name in
-    capital followed by date and month of birth", "date of birth in
-    DDMMYYYY format followed by last 6 digits of your card".
-    Returns [] when no hint / nothing recognisable.
+    capital followed by date and month of birth", "last 4 digits of the
+    card number followed by the first 4 letters of your name followed by
+    your date and month of birth", "date of birth in DDMMYYYY format
+    followed by last 6 digits of your card". Element order follows the
+    order the hint mentions them. Returns [] when nothing recognisable.
     """
     if not hint or not identity:
         return []
     h = hint.lower()
     if "password" not in h:
         return []
-    first, last, _ = _name_parts(identity["name"])
+    first, last, compact = _name_parts(identity["name"])
     d = _dob_formats(identity["dob"])
     if digits is None:
         digits = identity["last_digits"].get(bank, "")
-    last4, last6 = digits[-4:], digits[-6:]
+    last4, last6, last8 = digits[-4:], digits[-6:], digits[-8:]
 
-    name_bit = ""
-    if re.search(r"first (four|4) (letters|characters)", h):
-        name_bit = first[:4].upper() if re.search(r"capital|upper", h) else first[:4].lower()
-        if "surname" in h or "last name" in h:
-            name_bit = last[:4].upper() if re.search(r"capital|upper", h) else last[:4].lower()
+    upper = bool(re.search(r"capital|upper|block letters", h))
+    lower = bool(re.search(r"lower|small letters", h))
+
+    def cased(text):
+        if upper and not lower:
+            return [text.upper()]
+        if lower and not upper:
+            return [text.lower()]
+        return [text.lower(), text.upper()]
+
+    name_bits = []
+    m = re.search(r"first (two|2|four|4|five|5) (letters|characters)", h)
+    if m:
+        count = {"two": 2, "2": 2, "four": 4, "4": 4,
+                 "five": 5, "5": 5}[m.group(1)]
+        base = last if ("surname" in h or "last name" in h) else first
+        name_bits = cased(base[:count])
+        # "ignoring spaces" style hints take letters across the full name.
+        if "space" in h or "initial" in h:
+            name_bits += [c for c in cased(compact[:count])
+                          if c not in name_bits]
     elif "first name" in h:
-        name_bit = first.upper() if re.search(r"capital|upper", h) else first.lower()
+        name_bits = cased(first)
+    elif "surname" in h or "last name" in h:
+        name_bits = cased(last)
 
     dob_bit = ""
     if "ddmmyyyy" in h:
@@ -1248,39 +1355,56 @@ def hint_candidates(hint, identity, bank, digits=None):
         dob_bit = d["YYYYMMDD"]
     elif "ddmmyy" in h:
         dob_bit = d["DDMMYY"]
-    elif re.search(r"date and month|ddmm|day and month", h):
+    elif re.search(r"date and month|day and month|ddmm|dd/mm", h):
         dob_bit = d["DDMM"]
-    elif "date of birth" in h or "dob" in h:
+    elif "date of birth" in h or "dob" in h or "birth" in h:
         dob_bit = d["DDMMYYYY"]
 
     digits_bit = ""
-    if re.search(r"last (six|6) digits", h):
+    if re.search(r"last (eight|8) digits", h):
+        digits_bit = last8
+    elif re.search(r"last (six|6) digits", h):
         digits_bit = last6
     elif re.search(r"last (four|4) digits", h):
         digits_bit = last4
 
-    # Order follows whichever element the hint mentions first.
     def _pos(*keys):
         found = [h.find(k) for k in keys if h.find(k) >= 0]
         return min(found) if found else 10 ** 6
-    parts = [(_pos("first", "surname", "last name"), name_bit),
-             (_pos("date of birth", "dob", "date and month"), dob_bit),
-             (_pos("last six", "last 6", "last four", "last 4"), digits_bit)]
-    parts = [(pos, v) for pos, v in parts if v]
-    if not parts:
+
+    # Each element: (mention position, [variants]).
+    elements = [
+        (_pos("first two", "first 2", "first four", "first 4",
+              "first five", "first 5", "first name", "surname",
+              "last name"), name_bits),
+        (_pos("date of birth", "dob", "date and month", "day and month",
+              "ddmmyyyy", "ddmm", "birth"),
+         [dob_bit] if dob_bit else []),
+        (_pos("last eight", "last 8", "last six", "last 6",
+              "last four", "last 4"),
+         [digits_bit] if digits_bit else []),
+    ]
+    elements = [(pos, variants) for pos, variants in elements if variants]
+    if not elements:
         return []
-    parts.sort()
-    combo = "".join(v for _, v in parts)
-    out = [combo]
-    # Also try the natural name+DOB / DOB+digits orderings as fallbacks.
-    for alt in (name_bit + dob_bit, dob_bit + digits_bit, name_bit + dob_bit + digits_bit):
+    elements.sort(key=lambda item: item[0])
+    combos = [""]
+    for _posn, variants in elements:
+        combos = [prefix + variant for prefix in combos
+                  for variant in variants]
+    out = list(combos)
+    # Natural-order fallbacks in case mention order was misread.
+    name_bit = name_bits[0] if name_bits else ""
+    for alt in (name_bit + dob_bit, dob_bit + digits_bit,
+                digits_bit + name_bit + dob_bit,
+                name_bit + dob_bit + digits_bit):
         if alt and alt not in out:
             out.append(alt)
     return [c for c in out if c]
 
 
 def extract_password_hint(msg):
-    """Pull the password-format sentence(s) from a statement email body."""
+    """Pull the password-format text from a statement email body."""
     texts = []
     for part in msg.walk():
         if part.get_content_type() == "text/plain":
@@ -1292,9 +1416,8 @@ def extract_password_hint(msg):
             if payload:
                 html = payload.decode("utf-8", errors="replace")
                 texts.append(re.sub(r"<[^>]+>", " ", html))
-    body = re.sub(r"\s+", " ", " ".join(texts))
-    m = re.search(r"[^.]{0,200}password[^.]{0,300}\.", body, re.IGNORECASE)
-    return m.group(0).strip() if m else ""
+    return hint_from_texts(texts)
+
 
 # --------------------------------------------------------------------------- #
 # Unlock
@@ -1350,6 +1473,7 @@ def unlock_all(banks, manifest, dry_run=False):
     meta = {v.get("file"): v
             for v in (manifest or {}).get("files", {}).values()}
     warned_identity = False
+    diagnosed_banks = set()
     dry_listed = 0
     for src in sorted(LOCKED_DIR.glob("*.pdf")):
         bank = bank_for_filename(src.name)
@@ -1361,9 +1485,10 @@ def unlock_all(banks, manifest, dry_run=False):
             continue
         explicit = clean_env_value(os.environ.get(BANKS[bank]["env"])) if bank else ""
         entry = meta.get(src.name, {})
-        derived = candidate_passwords(
+        labeled = candidate_passwords_labeled(
             bank, identity, entry.get("hint", ""), card=entry.get("card"),
             subject=entry.get("subject", ""), filename=src.name) if bank else []
+        derived = [cand for _label, cand in labeled]
         candidates = ([explicit] if explicit else []) + \
             [c for c in derived if c != explicit]
         if dry_run:
@@ -1392,6 +1517,29 @@ def unlock_all(banks, manifest, dry_run=False):
             elif result == "no password configured":
                 hint = " — bank not recognized from filename; rename with bank prefix"
             print(f"  ✗ {src.name}: {result}{hint}")
+            # One diagnostic per bank: format families tried (labels only,
+            # never values), whether an email hint was captured, and how
+            # many card digits are configured. Failed files stay in the
+            # locked folder and are retried on the next run.
+            if bank and bank not in diagnosed_banks:
+                diagnosed_banks.add(bank)
+                families = []
+                for label, _cand in labeled:
+                    if label not in families:
+                        families.append(label)
+                digit_sets = _digit_sets(bank, identity, entry.get("card"))
+                digit_note = (f"{max(len(x) for x in digit_sets)} card "
+                              "digits configured"
+                              if any(digit_sets) else
+                              "NO card digits configured for this bank "
+                              "(run --setup)")
+                hint_note = ("email password hint captured"
+                             if entry.get("hint") else
+                             "no email password hint captured")
+                print(f"    tried {len(candidates)} candidate(s): "
+                      f"{', '.join(families) or 'none'}")
+                print(f"    {hint_note}; {digit_note}; identity "
+                      f"{'present' if identity else 'MISSING'}")
             if dest.exists():  # partial write from a failed save
                 dest.unlink()
     if dry_run and dry_listed > 10:
@@ -1472,22 +1620,27 @@ def run_setup(env_path=None, input_fn=input, getpass_fn=None, max_attempts=3):
     ask_required("GMAIL_APP_PASSWORD", "Gmail app password (hidden): ",
                  True, v_app_pw, lambda v: f"{len(v)} chars")
 
-    print("Card last 6 digits, per card (Enter skips; only needed where a "
-          "bank uses card digits, e.g. HSBC):")
+    print("Card last 8 digits, per card (Enter skips; last 6 or 4 also "
+          "accepted; only needed where a bank uses card digits):")
     for suffix, label, _bank, _markers in CARDS:
-        key = f"CARD_LAST6_{suffix}"
-        current = re.sub(r"\D", "", existing.get(key, ""))
+        current = ""
+        for existing_key in (f"CARD_LAST8_{suffix}", f"CARD_LAST6_{suffix}",
+                             f"CARD_LAST4_{suffix}"):
+            current = re.sub(r"\D", "", existing.get(existing_key, ""))
+            if current:
+                break
         keep = f" [saved …{current[-2:]}; Enter keeps]" if current else ""
         for _ in range(max_attempts):
-            raw = getpass_fn(f"  {label} last 6 digits (hidden){keep}: ").strip()
+            raw = getpass_fn(f"  {label} last 8 digits (hidden){keep}: ").strip()
             if not raw:
                 break
             digits = re.sub(r"\D", "", raw)
-            if 4 <= len(digits) <= 6:
+            if 4 <= len(digits) <= 8:
+                key = f"CARD_LAST{len(digits) if len(digits) in (4, 6, 8) else 8}_{suffix}"
                 updates[key] = digits
                 print(f"  ✓ {label} saved (…{digits[-2:]})")
                 break
-            print("  ✗ Enter 4-6 digits, or Enter to skip.")
+            print("  ✗ Enter 4-8 digits, or Enter to skip.")
         else:
             print(f"  ⚠ {label} skipped (invalid digits).")
 

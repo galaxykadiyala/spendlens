@@ -757,3 +757,92 @@ def test_imap_connect_sets_socket_timeout(monkeypatch):
     fs.imap_connect({"GMAIL_ADDRESS": "a@gmail.com",
                      "GMAIL_APP_PASSWORD": "abcdefghijklmnop"})
     assert seen["timeout"] == fs.IMAP_TIMEOUT_SECONDS == 60
+
+
+# --- HSBC / IDFC derived-password formats -------------------------------- #
+
+def test_hsbc_candidate_families():
+    cands = fs.candidate_passwords("hsbc", IDENTITY)
+    # DOB + last6, older last4 + name4(lower) + DDMM, reverse orders.
+    assert "09031988123456" in cands
+    assert "3456asha0903" in cands
+    assert "12345609031988" in cands
+    labels = [label for label, _ in
+              fs.candidate_passwords_labeled("hsbc", IDENTITY)]
+    assert "last4+name4-lower+DDMM" in labels
+    assert len(cands) <= 96
+
+
+def test_idfc_candidate_families():
+    ident = dict(IDENTITY, last_digits={"idfc": "123456"})
+    cands = fs.candidate_passwords("idfc", ident)
+    for expected in ("ASHA0903", "ASHA09031988", "09031988", "asha0903",
+                     "34560903", "09033456", "ASHA3456", "3456asha0903",
+                     "ASHA09033456", "090319883456", "345609031988"):
+        assert expected in cands, expected
+
+
+@pytest.mark.parametrize("bank,password", [
+    ("hsbc", "3456asha0903"),     # last4 + name4 lower + DDMM
+    ("idfc", "ASHA09031988"),     # name4 upper + full DOB
+    ("idfc", "ASHA09033456"),     # name4 + DDMM + last4
+])
+def test_new_format_unlock(tmp_path, bank, password):
+    ident = dict(IDENTITY, last_digits={"hsbc": "123456", "idfc": "123456"})
+    src = tmp_path / f"{bank}_locked.pdf"
+    make_pdf(src, password=password)
+    assert fs.unlock_pdf(src, tmp_path / "out.pdf",
+                         fs.candidate_passwords(bank, ident)) == "unlocked"
+
+
+def test_hint_three_element_order():
+    hint = ("Password protection: your password will be a combination of "
+            "the last 4 digits of the primary card number followed by the "
+            "first 4 letters of your name as it appears on your credit "
+            "card followed by your date and month of birth (in DDMM "
+            "format). For example, the password will be shown in the "
+            "covering email.")
+    assert fs.hint_candidates(hint, IDENTITY, "hsbc")[0] == "3456asha0903"
+
+
+def test_hint_window_spans_sentences():
+    body = ("Dear customer, your statement is attached. "
+            "To open it, use the password described here. "
+            "It is the first four letters of your name in capital "
+            "followed by date and month of birth. Thank you.")
+    hint = fs.hint_from_texts([body])
+    assert "first four letters" in hint
+    assert fs.hint_candidates(hint, IDENTITY, "hdfc")[0] == "ASHA0903"
+
+
+def test_last8_digits_from_env():
+    env = {"STATEMENT_NAME": "Asha Rao", "STATEMENT_DOB": "1988-03-09",
+           "CARD_LAST8_HSBC_LIVE_PLUS": "12345678"}
+    ident = fs.identity_from_env(env)
+    assert ident["card_digits"]["HSBC_LIVE_PLUS"] == "12345678"
+    cands = fs.candidate_passwords("hsbc", ident, card="HSBC_LIVE_PLUS")
+    assert "HLCC12345678" in cands
+    assert "09031988345678" in cands
+
+
+def test_unlock_failure_diagnostic_and_retry(tmp_path, monkeypatch, capsys):
+    locked = tmp_path / "locked"
+    unlocked = tmp_path / "unlocked"
+    locked.mkdir()
+    make_pdf(locked / "hsbc_statement.pdf", password="not-derivable")
+    monkeypatch.setattr(fs, "LOCKED_DIR", locked)
+    monkeypatch.setattr(fs, "UNLOCKED_DIR", unlocked)
+    monkeypatch.setattr(fs, "identity_from_env", lambda: dict(
+        IDENTITY, card_digits={}, bank_digits={"hsbc": ["123456"]}))
+    stats = fs.unlock_all({"hsbc"}, {"files": {}})
+    out = capsys.readouterr().out
+    assert stats["failed"] == 1
+    assert "last4+name4-lower+DDMM" in out
+    assert "no email password hint captured" in out
+    assert "6 card digits configured" in out
+    # No candidate value is ever printed.
+    for cand in fs.candidate_passwords("hsbc", IDENTITY):
+        assert cand not in out
+    # Failed file is not marked done: a re-run retries it.
+    stats = fs.unlock_all({"hsbc"}, {"files": {}})
+    assert stats["failed"] == 1 and stats["skipped"] == 0

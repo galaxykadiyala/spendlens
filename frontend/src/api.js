@@ -56,31 +56,31 @@ export const api = {
 
 // Shared category palette (stable colors across charts).
 export const CATEGORY_COLORS = {
-  Fuel: '#f59e0b',
-  Groceries: '#10b981',
-  'Food Delivery': '#ef4444',
-  'Food & Dining': '#fb7185',
-  Medical: '#38bdf8',
-  Education: '#a78bfa',
-  Shopping: '#f472b6',
-  'Health & Wellness': '#34d399',
-  Transport: '#facc15',
-  'Bills & Utilities': '#60a5fa',
-  Subscriptions: '#c084fc',
-  'Personal Care': '#fda4af',
-  'Household Help': '#fbbf24',
-  Entertainment: '#22d3ee',
-  Kids: '#4ade80',
-  Insurance: '#818cf8',
-  Investments: '#2dd4bf',
-  Travel: '#0ea5e9',
-  Rent: '#e879f9',
-  Jewellery: '#eab308',
-  'Fees & Charges': '#f87171',
-  Refunds: '#34d399',
-  Cashback: '#4ade80',
-  Payments: '#64748b',
-  Miscellaneous: '#94a3b8',
+  Fuel: '#e8930c',
+  Groceries: '#12a150',
+  'Food Delivery': '#e5484d',
+  'Food & Dining': '#f06a8a',
+  Medical: '#2f9fd8',
+  Education: '#8b7cf0',
+  Shopping: '#e563b8',
+  'Health & Wellness': '#1db584',
+  Transport: '#d9a406',
+  'Bills & Utilities': '#4a90e2',
+  Subscriptions: '#a86fe0',
+  'Personal Care': '#f08cae',
+  'Household Help': '#e8a33d',
+  Entertainment: '#17a8c4',
+  Kids: '#4cb944',
+  Insurance: '#6f7fe8',
+  Investments: '#14b8a6',
+  Travel: '#1d9bd1',
+  Rent: '#c95fd6',
+  Jewellery: '#c99a06',
+  'Fees & Charges': '#e05d5d',
+  Refunds: '#1db584',
+  Cashback: '#4cb944',
+  Payments: '#7c8aa0',
+  Miscellaneous: '#8fa0b5',
 }
 
 // Full category list (mirrors backend categorizer rules) for inline editing.
@@ -93,8 +93,8 @@ export const CATEGORIES = [
 ]
 
 export const PALETTE = [
-  '#f59e0b', '#10b981', '#38bdf8', '#a78bfa', '#f472b6', '#facc15',
-  '#60a5fa', '#c084fc', '#34d399', '#22d3ee', '#fb7185', '#818cf8',
+  '#6352e8', '#12a150', '#2f9fd8', '#e563b8', '#e8930c', '#17a8c4',
+  '#4a90e2', '#a86fe0', '#1db584', '#f06a8a', '#6f7fe8', '#d9a406',
 ]
 
 export function colorFor(category, i = 0) {

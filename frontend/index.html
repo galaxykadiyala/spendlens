@@ -3,18 +3,29 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090e1a" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7fa" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12151d" />
     <meta
       name="description"
       content="SpendLens — a local dashboard for understanding credit-card statement spend."
     />
     <title>SpendLens</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Sora:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <script>
+      // Set the theme before first paint: saved choice wins, otherwise
+      // follow the OS. No webfonts are loaded; the UI uses a system stack.
+      try {
+        var saved = localStorage.getItem('spendlens-theme')
+        var theme =
+          saved === 'light' || saved === 'dark'
+            ? saved
+            : window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light'
+        document.documentElement.dataset.theme = theme
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light'
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

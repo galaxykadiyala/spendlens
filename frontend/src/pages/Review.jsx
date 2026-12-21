@@ -244,7 +244,7 @@ export default function Review() {
       )}
 
       {/* Bulk categorize: select rows, pick one category, apply to all. */}
-      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-border/80 bg-white/[0.02] px-4 py-3">
+      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-border/80 bg-surface/50 px-4 py-3">
         <label className="flex items-center gap-2 font-data text-xs text-muted">
           <input
             type="checkbox"

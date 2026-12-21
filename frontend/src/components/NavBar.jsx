@@ -1,29 +1,178 @@
 import { useEffect, useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { api, plural } from '../api'
+import { toggleTheme, useTheme } from '../theme'
+import Icon from './icons'
 
-const LINKS = [
-  { to: '/', label: 'Overview', end: true },
-  { to: '/categories', label: 'Categories' },
-  { to: '/monthly', label: 'Monthly' },
-  { to: '/cards', label: 'Cards' },
-  { to: '/statements', label: 'Statements' },
-  { to: '/merchants', label: 'Merchants' },
-  { to: '/rewards', label: 'Rewards' },
-  { to: '/emi', label: 'EMI' },
-  { to: '/transactions', label: 'Transactions' },
-  { to: '/budgets', label: 'Budgets' },
-  { to: '/insights', label: 'Insights' },
-  { to: '/review', label: 'Review Queue' },
-  { to: '/rules', label: 'Rules' },
+export const NAV_GROUPS = [
+  {
+    label: 'Spend',
+    links: [
+      { to: '/', label: 'Overview', icon: 'overview', end: true },
+      { to: '/monthly', label: 'Monthly', icon: 'monthly' },
+      { to: '/categories', label: 'Categories', icon: 'categories' },
+      { to: '/cards', label: 'Cards', icon: 'cards' },
+      { to: '/merchants', label: 'Merchants', icon: 'merchants' },
+      { to: '/transactions', label: 'Transactions', icon: 'transactions' },
+    ],
+  },
+  {
+    label: 'Plan',
+    links: [
+      { to: '/statements', label: 'Statements', icon: 'statements' },
+      { to: '/emi', label: 'EMI', icon: 'emi' },
+      { to: '/budgets', label: 'Budgets', icon: 'budgets' },
+      { to: '/rewards', label: 'Rewards', icon: 'rewards' },
+      { to: '/insights', label: 'Insights', icon: 'insights' },
+    ],
+  },
+  {
+    label: 'Tidy',
+    links: [
+      { to: '/review', label: 'Review Queue', icon: 'review' },
+      { to: '/rules', label: 'Rules', icon: 'rules' },
+    ],
+  },
 ]
 
-export default function NavBar() {
+const BOTTOM_LINKS = [
+  { to: '/', label: 'Overview', icon: 'overview', end: true },
+  { to: '/monthly', label: 'Monthly', icon: 'monthly' },
+  { to: '/cards', label: 'Cards', icon: 'cards' },
+  { to: '/transactions', label: 'Activity', icon: 'transactions' },
+  { to: '/review', label: 'Review', icon: 'review' },
+]
+
+function Logo({ compact = false }) {
+  return (
+    <NavLink to="/" aria-label="SpendLens home" className="flex items-center gap-2.5 rounded-xl">
+      <span
+        aria-hidden="true"
+        className="bg-gradient-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-glow"
+      >
+        <Icon name="lens" className="h-5 w-5" />
+      </span>
+      {!compact && (
+        <span className="text-lg font-bold tracking-tight text-text">
+          Spend<span className="text-gradient">Lens</span>
+        </span>
+      )}
+    </NavLink>
+  )
+}
+
+function ThemeToggle({ compact = false }) {
+  const theme = useTheme()
+  const dark = theme === 'dark'
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+      title={dark ? 'Light theme' : 'Dark theme'}
+      className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface hover:text-text ${
+        compact ? 'justify-center px-2' : 'w-full'
+      }`}
+    >
+      <Icon name={dark ? 'sun' : 'moon'} className="h-5 w-5 shrink-0" />
+      {!compact && <span>{dark ? 'Light theme' : 'Dark theme'}</span>}
+    </button>
+  )
+}
+
+function SearchButton({ compact = false }) {
+  return (
+    <button
+      type="button"
+      onClick={() => window.dispatchEvent(new CustomEvent('spendlens:palette'))}
+      aria-label="Search and jump to a view (Ctrl K)"
+      className={`flex items-center gap-2.5 rounded-xl border border-border/70 bg-surface/50 px-3 py-2 text-sm text-faint transition-colors hover:border-accent/50 hover:text-text ${
+        compact ? 'justify-center px-2' : 'w-full'
+      }`}
+    >
+      <Icon name="search" className="h-5 w-5 shrink-0" />
+      {!compact && (
+        <>
+          <span className="flex-1 text-left">Search…</span>
+          <kbd className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-faint">
+            ⌃K
+          </kbd>
+        </>
+      )}
+    </button>
+  )
+}
+
+function NavList({ reviewCount, compact = false, onNavigate }) {
+  return (
+    <nav aria-label="Primary" className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.label}>
+          {!compact && (
+            <p className="px-3 pb-1.5 text-xs font-semibold text-faint">{group.label}</p>
+          )}
+          <ul className="space-y-0.5">
+            {group.links.map((l) => (
+              <li key={l.to}>
+                <NavLink
+                  to={l.to}
+                  end={l.end}
+                  onClick={onNavigate}
+                  title={compact ? l.label : undefined}
+                  aria-label={
+                    l.to === '/review' && reviewCount > 0
+                      ? `Review Queue, ${plural(reviewCount, 'transaction')} waiting`
+                      : compact
+                        ? l.label
+                        : undefined
+                  }
+                  className={({ isActive }) =>
+                    `group relative flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition-all duration-200 ${
+                      compact ? 'justify-center px-2' : ''
+                    } ${
+                      isActive
+                        ? 'bg-accent/12 font-semibold text-accent'
+                        : 'text-muted hover:translate-x-0.5 hover:bg-surface hover:text-text'
+                    }`
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="bg-gradient-accent absolute left-0 top-1/2 h-5 w-1 -translate-y-1/2 rounded-full"
+                        />
+                      )}
+                      <Icon name={l.icon} className="h-5 w-5 shrink-0" />
+                      {!compact && <span className="flex-1">{l.label}</span>}
+                      {l.to === '/review' && reviewCount > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className={`inline-flex min-w-[20px] items-center justify-center rounded-full bg-red px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white ${
+                            compact ? 'absolute -right-0.5 -top-0.5' : ''
+                          }`}
+                        >
+                          {reviewCount}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  )
+}
+
+export default function NavBar({ collapsed, onToggleCollapse }) {
   const [reviewCount, setReviewCount] = useState(0)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const location = useLocation()
 
-  // Refresh the badge on mount and whenever the route changes (e.g. after
-  // confirming items in the queue).
   useEffect(() => {
     let cancelled = false
     api
@@ -37,65 +186,129 @@ export default function NavBar() {
     }
   }, [location.pathname])
 
-  return (
-    <header className="sticky top-0 z-20 border-b border-border/80 bg-bg/85 backdrop-blur-md">
-      {/*
-        Single row at every width: the link strip scrolls horizontally on
-        narrow screens instead of wrapping (which used to double the header
-        height by dropping "Review Queue" onto a second row).
-      */}
-      <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-4 sm:gap-5 sm:px-6">
-        <NavLink
-          to="/"
-          aria-label="SpendLens home"
-          className="flex shrink-0 items-center gap-2 rounded-lg"
-        >
-          <span
-            aria-hidden="true"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent/30 bg-accent/10 text-base"
-          >
-            💳
-          </span>
-          <span className="hidden font-sora text-lg font-bold tracking-tight text-text min-[420px]:block">
-            Spend<span className="text-accent">Lens</span>
-          </span>
-        </NavLink>
+  useEffect(() => setDrawerOpen(false), [location.pathname])
 
-        <nav aria-label="Primary" className="no-scrollbar -mr-4 min-w-0 flex-1 overflow-x-auto sm:-mr-6">
-          <ul className="flex w-max items-center gap-0.5 pr-4 sm:pr-6 lg:gap-1">
-            {LINKS.map((l) => (
-              <li key={l.to} className="shrink-0">
-                <NavLink
-                  to={l.to}
-                  end={l.end}
-                  aria-label={
-                    l.to === '/review' && reviewCount > 0
-                      ? `Review Queue, ${plural(reviewCount, 'transaction')} waiting`
-                      : undefined
-                  }
-                  className={({ isActive }) =>
-                    `relative inline-flex items-center whitespace-nowrap rounded-lg px-2.5 py-1.5 font-sora text-[13px] transition-colors xl:px-3 xl:text-sm ${
-                      isActive
-                        ? 'bg-accent/15 font-semibold text-accent'
-                        : 'text-muted hover:bg-white/[0.05] hover:text-text'
-                    }`
-                  }
-                >
-                  {l.label}
-                  {l.to === '/review' && reviewCount > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className="ml-1.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red px-1.5 py-0.5 font-data text-[10px] font-medium leading-none text-[#1a0505]"
-                    >
-                      {reviewCount}
-                    </span>
-                  )}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      </div>
-    </header>
+  return (
+    <>
+      {/* Desktop sidebar */}
+      <aside
+        className={`glass fixed inset-y-0 left-0 z-30 hidden flex-col border-r border-border/70 transition-[width] duration-300 lg:flex ${
+          collapsed ? 'w-[76px]' : 'w-60'
+        }`}
+      >
+        <div className={`flex items-center px-4 pb-2 pt-5 ${collapsed ? 'justify-center px-2' : ''}`}>
+          <Logo compact={collapsed} />
+        </div>
+        <div className="px-3 pt-2">
+          <SearchButton compact={collapsed} />
+        </div>
+        <NavList reviewCount={reviewCount} compact={collapsed} />
+        <div className="space-y-1 border-t border-border/60 px-3 py-3">
+          <ThemeToggle compact={collapsed} />
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface hover:text-text ${
+              collapsed ? 'w-full justify-center px-2' : 'w-full'
+            }`}
+          >
+            <Icon name={collapsed ? 'expand' : 'collapse'} className="h-5 w-5 shrink-0" />
+            {!collapsed && <span>Collapse</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile top bar */}
+      <header className="glass sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border/70 px-4 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setDrawerOpen(true)}
+          aria-label="Open navigation"
+          className="rounded-xl p-2 text-muted transition-colors hover:bg-surface hover:text-text"
+        >
+          <Icon name="menu" className="h-5 w-5" />
+        </button>
+        <Logo />
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('spendlens:palette'))}
+            aria-label="Search and jump to a view"
+            className="rounded-xl p-2 text-muted transition-colors hover:bg-surface hover:text-text"
+          >
+            <Icon name="search" className="h-5 w-5" />
+          </button>
+          <ThemeToggle compact />
+        </div>
+      </header>
+
+      {/* Mobile drawer */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
+          <button
+            type="button"
+            aria-label="Close navigation"
+            onClick={() => setDrawerOpen(false)}
+            className="absolute inset-0 bg-black/45 backdrop-blur-sm"
+          />
+          <div className="glass animate-pop-in absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border/70">
+            <div className="flex items-center justify-between px-4 pb-2 pt-5">
+              <Logo />
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close navigation"
+                className="rounded-xl p-2 text-muted transition-colors hover:bg-surface hover:text-text"
+              >
+                <Icon name="close" className="h-5 w-5" />
+              </button>
+            </div>
+            <NavList reviewCount={reviewCount} onNavigate={() => setDrawerOpen(false)} />
+            <div className="border-t border-border/60 px-3 py-3">
+              <ThemeToggle />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile bottom bar */}
+      <nav
+        aria-label="Primary"
+        className="glass fixed inset-x-0 bottom-0 z-30 border-t border-border/70 pb-[env(safe-area-inset-bottom)] lg:hidden"
+      >
+        <ul className="grid grid-cols-5">
+          {BOTTOM_LINKS.map((l) => (
+            <li key={l.to}>
+              <NavLink
+                to={l.to}
+                end={l.end}
+                aria-label={
+                  l.to === '/review' && reviewCount > 0
+                    ? `Review Queue, ${plural(reviewCount, 'transaction')} waiting`
+                    : l.label
+                }
+                className={({ isActive }) =>
+                  `relative flex flex-col items-center gap-0.5 py-2 text-[11px] transition-colors ${
+                    isActive ? 'font-semibold text-accent' : 'text-faint hover:text-text'
+                  }`
+                }
+              >
+                <Icon name={l.icon} className="h-5 w-5" />
+                {l.label}
+                {l.to === '/review' && reviewCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-[calc(50%-18px)] top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-red px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+                  >
+                    {reviewCount}
+                  </span>
+                )}
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </>
   )
 }

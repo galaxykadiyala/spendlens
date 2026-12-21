@@ -133,7 +133,7 @@ export default function Transactions() {
         type="button"
         onClick={() => toggleSort(k)}
         aria-label={`Sort by ${label}`}
-        className={`inline-flex items-center gap-1 uppercase tracking-[0.08em] transition-colors hover:text-text ${sort === k ? 'text-accent' : ''}`}
+        className={`inline-flex items-center gap-1 transition-colors hover:text-text ${sort === k ? 'text-accent' : ''}`}
       >
         {label}
         <span aria-hidden="true" className="text-[9px]">

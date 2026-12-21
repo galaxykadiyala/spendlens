@@ -182,7 +182,7 @@ export default function Categories() {
         type="button"
         onClick={() => toggleSort(k)}
         aria-label={`Sort by ${label}`}
-        className={`inline-flex items-center gap-1 uppercase tracking-[0.08em] transition-colors hover:text-text ${sortKey === k ? 'text-accent' : ''}`}
+        className={`inline-flex items-center gap-1 transition-colors hover:text-text ${sortKey === k ? 'text-accent' : ''}`}
       >
         {label}
         <span aria-hidden="true" className="text-[9px]">
@@ -313,10 +313,10 @@ export default function Categories() {
                                     <table className="w-full min-w-[440px] border-collapse">
                                       <thead>
                                         <tr className="sticky top-0 border-b border-border bg-card">
-                                          <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Date</th>
-                                          <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Description</th>
-                                          <th className="px-3 py-1.5 text-left text-xs uppercase tracking-wider text-muted">Type</th>
-                                          <th className="px-3 py-1.5 text-right text-xs uppercase tracking-wider text-muted">Amount</th>
+                                          <th className="px-3 py-1.5 text-left text-xs font-semibold text-muted">Date</th>
+                                          <th className="px-3 py-1.5 text-left text-xs font-semibold text-muted">Description</th>
+                                          <th className="px-3 py-1.5 text-left text-xs font-semibold text-muted">Type</th>
+                                          <th className="px-3 py-1.5 text-right text-xs font-semibold text-muted">Amount</th>
                                         </tr>
                                       </thead>
                                       <tbody>

@@ -300,7 +300,7 @@ export default function Rules() {
                   {rule.keywords.map((k) => (
                     <span
                       key={k}
-                      className="rounded-full border border-border/80 bg-white/[0.03] px-2 py-0.5 font-data text-[11px] text-muted"
+                      className="rounded-full border border-border/80 bg-surface/60 px-2 py-0.5 font-data text-[11px] text-muted"
                     >
                       {k}
                     </span>

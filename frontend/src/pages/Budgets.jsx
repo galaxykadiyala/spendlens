@@ -77,7 +77,7 @@ function BudgetRow({ budget, onSave, onDelete, busy }) {
       </div>
 
       <div
-        className="mt-2.5 h-2 overflow-hidden rounded-full bg-white/[0.07]"
+        className="mt-2.5 h-2 overflow-hidden rounded-full bg-surface"
         role="progressbar"
         aria-valuenow={Math.round(Math.min(pct, 100))}
         aria-valuemin={0}
@@ -280,7 +280,7 @@ export default function Budgets() {
           className="mb-4 rounded-2xl border border-accent/40 bg-accent/[0.06] px-5 py-4"
         >
           <p className="font-sora text-sm font-semibold text-accent">
-            ⚠️ Close to the limit:{' '}
+            Close to the limit:{' '}
             {warning
               .map((b) => `${b.category} (${formatPct(b.pct_used)} used)`)
               .join(' · ')}

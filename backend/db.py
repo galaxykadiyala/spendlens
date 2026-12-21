@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS statements (
     empty_reason TEXT DEFAULT '' 
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS budgets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL UNIQUE,
+    monthly_limit REAL NOT NULL CHECK (monthly_limit > 0),
+    created_at TEXT,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS category_overrides (pattern TEXT PRIMARY KEY, category TEXT);
 CREATE TABLE IF NOT EXISTS reward_points (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -654,7 +661,7 @@ def insert_transactions(rows):
 def clear_all():
     """Wipe transactions and statement records (used by --clear).
 
-    Keeps settings, category overrides and reward summaries.
+    Keeps settings, category overrides, budgets and reward summaries.
     """
     conn = connect()
     try:
@@ -1741,3 +1748,133 @@ def recommend_card(amount, category=None, today=None):
         "recommendations": ranked,
         "best_card": ranked[0]["card"] if ranked and ranked[0]["recommended"] else None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Category budgets (one monthly limit per category)
+# --------------------------------------------------------------------------- #
+def _ensure_budgets_table(conn):
+    """Create the budgets table on DBs that predate it (init_db also
+    does this via SCHEMA; CRUD stays safe if called first)."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS budgets ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " category TEXT NOT NULL UNIQUE,"
+        " monthly_limit REAL NOT NULL CHECK (monthly_limit > 0),"
+        " created_at TEXT,"
+        " updated_at TEXT)"
+    )
+
+
+def _validate_budget(category, monthly_limit):
+    """Normalize/validate budget input. Raises ValueError with a
+    user-facing message; returns (category, monthly_limit)."""
+    category = str(category or "").strip()
+    if not category:
+        raise ValueError("category is required")
+    try:
+        monthly_limit = float(monthly_limit)
+    except (TypeError, ValueError):
+        raise ValueError("monthly_limit must be a number")
+    if monthly_limit <= 0:
+        raise ValueError("monthly_limit must be greater than 0")
+    return category, round(monthly_limit, 2)
+
+
+def list_budgets():
+    """All budgets, ordered by category."""
+    conn = connect()
+    try:
+        _ensure_budgets_table(conn)
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM budgets ORDER BY category COLLATE NOCASE"
+        ).fetchall()]
+    finally:
+        conn.close()
+
+
+def get_budget(budget_id):
+    conn = connect()
+    try:
+        _ensure_budgets_table(conn)
+        row = conn.execute(
+            "SELECT * FROM budgets WHERE id = ?", (budget_id,)
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def create_budget(category, monthly_limit):
+    """Create a budget. Raises ValueError on invalid input or when a
+    budget for the category already exists (edit that one instead)."""
+    category, monthly_limit = _validate_budget(category, monthly_limit)
+    conn = connect()
+    try:
+        _ensure_budgets_table(conn)
+        existing = conn.execute(
+            "SELECT id FROM budgets WHERE category = ?", (category,)
+        ).fetchone()
+        if existing is not None:
+            raise ValueError(
+                f"a budget for {category!r} already exists; update it instead"
+            )
+        now = datetime.now().isoformat(timespec="seconds")
+        cur = conn.execute(
+            "INSERT INTO budgets (category, monthly_limit, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (category, monthly_limit, now, now),
+        )
+        conn.commit()
+        budget_id = cur.lastrowid
+    finally:
+        conn.close()
+    return get_budget(budget_id)
+
+
+def update_budget(budget_id, category=None, monthly_limit=None):
+    """Update a budget's category and/or limit.
+
+    Returns the updated row, or None when the id does not exist.
+    Raises ValueError on invalid input or a category clash.
+    """
+    current = get_budget(budget_id)
+    if current is None:
+        return None
+    new_category, new_limit = _validate_budget(
+        current["category"] if category is None else category,
+        current["monthly_limit"] if monthly_limit is None else monthly_limit,
+    )
+    conn = connect()
+    try:
+        _ensure_budgets_table(conn)
+        clash = conn.execute(
+            "SELECT id FROM budgets WHERE category = ? AND id != ?",
+            (new_category, budget_id),
+        ).fetchone()
+        if clash is not None:
+            raise ValueError(
+                f"a budget for {new_category!r} already exists; update it instead"
+            )
+        conn.execute(
+            "UPDATE budgets SET category = ?, monthly_limit = ?, updated_at = ? "
+            "WHERE id = ?",
+            (new_category, new_limit,
+             datetime.now().isoformat(timespec="seconds"), budget_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_budget(budget_id)
+
+
+def delete_budget(budget_id):
+    """Delete a budget. Returns True when a row was removed."""
+    conn = connect()
+    try:
+        _ensure_budgets_table(conn)
+        cur = conn.execute("DELETE FROM budgets WHERE id = ?", (budget_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()

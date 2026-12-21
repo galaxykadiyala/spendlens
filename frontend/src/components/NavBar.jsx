@@ -12,6 +12,7 @@ const LINKS = [
   { to: '/rewards', label: 'Rewards' },
   { to: '/emi', label: 'EMI' },
   { to: '/transactions', label: 'Transactions' },
+  { to: '/budgets', label: 'Budgets' },
   { to: '/insights', label: 'Insights' },
   { to: '/review', label: 'Review Queue' },
   { to: '/rules', label: 'Rules' },

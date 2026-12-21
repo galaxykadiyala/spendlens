@@ -22,6 +22,13 @@ export const api = {
   updateCard: (id, body) => client.put(`/api/cards/${id}`, body).then((r) => r.data),
   deleteCard: (id) => client.delete(`/api/cards/${id}`).then((r) => r.data),
   insights: () => client.get('/api/insights').then((r) => r.data),
+  budgets: {
+    list: (month) =>
+      client.get('/api/budgets', { params: month ? { month } : {} }).then((r) => r.data),
+    create: (body) => client.post('/api/budgets', body).then((r) => r.data),
+    update: (id, body) => client.put(`/api/budgets/${id}`, body).then((r) => r.data),
+    remove: (id) => client.delete(`/api/budgets/${id}`).then((r) => r.data),
+  },
   recategorize: (body) => client.post('/api/recategorize', body).then((r) => r.data),
   reviewQueue: () => client.get('/api/review-queue').then((r) => r.data),
   bulkCategorize: (items) => client.post('/api/bulk-categorize', items).then((r) => r.data),

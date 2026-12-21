@@ -21,6 +21,7 @@ A dark, local dashboard with:
 - **Rules** — edit/delete your categorization rules with match-count previews, and browse the built-in keyword rules (your rules always win)
 - **Insights** — red/amber/green spending alerts
 - **Statements** — latest statement per card (total/minimum due, due date) with a paid / partially paid / unpaid / unknown payment-status heuristic, overdue and days-left badges, full statement history, and a month-end markdown report generator
+- **Budgets** — one monthly limit per category, progress bars against net spend (refunds/cashback netted), overspend and close-to-limit alerts, pace projection
 
 ---
 
@@ -504,9 +505,37 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | POST | `/api/transactions/{id}/exclude` | `{excluded: true/false}` — exclude/include a row |
 | POST | `/api/transactions/auto-exclude-refunds` | Count refunds matched to original purchases (rows are not excluded; refunds net by type) |
 | POST | `/api/parse` | Re-parse the statements folder |
+| GET | `/api/budgets?month=YYYY-MM` | Budgets with progress vs net spend (default current month) |
+| GET | `/api/budgets/{id}` | One budget with progress |
+| POST | `/api/budgets` | `{category, monthly_limit}` — create (409 if the category already has one) |
+| PUT | `/api/budgets/{id}` | Update category and/or monthly limit |
+| DELETE | `/api/budgets/{id}` | Delete a budget |
 | GET | `/api/export/csv` | Download active transactions as CSV |
 | GET | `/api/export/json` | Download full JSON export (all transactions incl. excluded, statements, reward summaries) |
 | GET | `/api/export/statements.csv` | Download statement records as CSV |
+
+
+## Category budgets
+
+Set a monthly limit per category on the **Budgets** page (or via the
+API below). Progress is measured against **net spend** for the month:
+debits minus refunds, cashback and reversals, with a refund matched
+to its original purchase counting in that purchase's category — the
+same netting as every other dashboard figure. Fees, interest and
+bill payments are not spend and never count toward a budget.
+
+- **Over budget** — spent exceeds the limit: red progress bar, an
+  alert banner on the Budgets page, and a red Insights alert.
+- **Close to the limit** — 80% or more used: amber bar and alerts.
+- **Pace projection** — for the current month, a linear projection
+  (`spent ÷ day-of-month × days-in-month`) flags categories heading
+  over budget before they get there. It is a rough pace estimate,
+  not a forecast: one big purchase early in the month skews it.
+
+Budgets are stored in the local DB (`budgets` table: category +
+monthly limit, one per category) and survive `--clear` re-parses,
+like settings and category overrides. Any month can be viewed
+(`?month=YYYY-MM`); limits themselves are not month-specific.
 
 ## Adding a new bank
 

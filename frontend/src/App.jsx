@@ -12,6 +12,7 @@ import Rules from './pages/Rules'
 import Rewards from './pages/Rewards'
 import Emi from './pages/Emi'
 import Statements from './pages/Statements'
+import Budgets from './pages/Budgets'
 
 export default function App() {
   return (
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/review" element={<Review />} />
           <Route path="/rules" element={<Rules />} />
           <Route path="/statements" element={<Statements />} />
+          <Route path="/budgets" element={<Budgets />} />
         </Routes>
       </main>
       <footer className="border-t border-border/60 py-4">

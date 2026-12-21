@@ -12,6 +12,7 @@ the Vite dev server serves the frontend and proxies ``/api`` here.
 
 import os
 import io
+import re
 import csv
 import json
 import sys
@@ -472,6 +473,13 @@ def get_cards():
     total_net = totals["net_spend"]
     category_by_id, _ = _effective_categories(txns)
     grouped = _group_totals(txns, lambda t: t.get("card") or "Unknown")
+    # Masked card identity: last 4 digits only, when statements carried a
+    # card number. Never expose more of the number than that.
+    last4_by_card = {}
+    for t in txns:
+        digits = re.sub(r"\D", "", str(t.get("card_number") or ""))
+        if len(digits) >= 4:
+            last4_by_card[t.get("card") or "Unknown"] = digits[-4:]
     result = []
     seen = set()
     for c in db.list_cards():
@@ -479,6 +487,7 @@ def get_cards():
         seen.add(name)
         entry = dict(c)
         entry["card"] = name
+        entry["last4"] = last4_by_card.get(name)
         ct = grouped.get(name)
         if ct is not None:
             card_txns = [t for t in txns if (t.get("card") or "Unknown") == name]
@@ -513,6 +522,7 @@ def get_cards():
         if card not in seen:
             result.append({
                 "card": card, "name": card,
+                "last4": last4_by_card.get(card),
                 "total": _round(ct["net_spend"]),
                 "net_spend": _round(ct["net_spend"]),
                 "gross_spend": _round(ct["gross_spend"]),

@@ -49,28 +49,56 @@ export default function Monthly() {
     }
   }, [months]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const chartData = useMemo(() => {
+  // Trend chart: top 5 categories by range total + one "Other" bucket.
+  // Plotting every category turns the stack into spaghetti; the heatmap
+  // below still breaks out the top 8 individually.
+  const { chartData, chartCategories, fullData } = useMemo(() => {
     const inRange = (m) => (!startMonth || m >= startMonth) && (!endMonth || m <= endMonth)
     const byMonth = {}
+    const catTotals = {}
     rows.forEach((r) => {
       if (!inRange(r.month)) return
       byMonth[r.month] = byMonth[r.month] || { month: r.month }
-      byMonth[r.month][r.category] = (byMonth[r.month][r.category] || 0) + (Number(r.total) || 0)
+      byMonth[r.month][r.category] =
+        (byMonth[r.month][r.category] || 0) + (Number(r.total) || 0)
+      catTotals[r.category] = (catTotals[r.category] || 0) + (Number(r.total) || 0)
     })
+    const ranked = Object.entries(catTotals)
+      .filter(([, total]) => total > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([cat]) => cat)
+    const top = ranked.slice(0, 5)
+    const hasOther = ranked.length > top.length
+    const series = hasOther ? [...top, 'Other'] : top
     // Round each stacked segment first; the total line is the sum of the
     // rounded segments, so line, tooltip and stack always agree.
-    return Object.values(byMonth)
-      .sort((a, b) => a.month.localeCompare(b.month))
-      .map((row) => {
-        const out = { month: row.month, __total: 0 }
-        for (const cat of categories) {
-          if (row[cat] != null) {
-            out[cat] = roundINR(row[cat])
-            out.__total += out[cat]
-          }
+    const sorted = Object.values(byMonth).sort((a, b) =>
+      a.month.localeCompare(b.month)
+    )
+    const full = sorted.map((row) => {
+      const out = { month: row.month, __total: 0 }
+      for (const cat of categories) {
+        if (row[cat] != null) {
+          out[cat] = roundINR(row[cat])
+          out.__total += out[cat]
         }
-        return out
-      })
+      }
+      return out
+    })
+    const data = sorted.map((row) => {
+      const out = { month: row.month, __total: 0 }
+      let other = 0
+      for (const cat of categories) {
+        if (row[cat] == null) continue
+        const value = roundINR(row[cat])
+        out.__total += value
+        if (top.includes(cat)) out[cat] = value
+        else other += value
+      }
+      if (hasOther) out.Other = other
+      return out
+    })
+    return { chartData: data, chartCategories: series, fullData: full }
   }, [rows, startMonth, endMonth, categories])
 
   const rangeTotal = sumRounded(chartData.map((d) => d.__total))
@@ -121,11 +149,11 @@ export default function Monthly() {
 
       <Card
         title="Spend by Category"
-        subtitle="Stacked areas are categories; the accent line is each month’s total. Every month in range is labelled."
+        subtitle="Top 5 categories plus Other; the accent line is each month’s total. Every month in range is labelled."
       >
         <StackedAreaChart
           data={chartData}
-          categories={categories}
+          categories={chartCategories}
           onMonthClick={loadMonth}
           xTickFormatter={formatMonthShort}
         />
@@ -137,26 +165,26 @@ export default function Monthly() {
         title="Category heatmap"
         subtitle="Darker cells mean heavier spend for that category in that month. Click a cell to expand the month."
       />
-      <section className="surface overflow-x-auto rounded-[22px] border border-border/70 p-4">
+      <section className="surface max-w-full overflow-x-auto rounded-[22px] border border-border/70 p-4">
         {(() => {
           const topCats = [...categories]
             .map((cat) => ({
               cat,
-              total: chartData.reduce((acc, d) => acc + (d[cat] || 0), 0),
+              total: fullData.reduce((acc, d) => acc + (d[cat] || 0), 0),
             }))
             .filter((c) => c.total > 0)
             .sort((a, b) => b.total - a.total)
             .slice(0, 8)
           const hottest = Math.max(
             1,
-            ...topCats.flatMap(({ cat }) => chartData.map((d) => d[cat] || 0))
+            ...topCats.flatMap(({ cat }) => fullData.map((d) => d[cat] || 0))
           )
           return (
-            <table className="w-full min-w-[640px] border-separate" style={{ borderSpacing: 3 }}>
+            <table className="w-full min-w-[560px] border-separate" style={{ borderSpacing: 3 }}>
               <caption className="sr-only">Spend heatmap by category and month</caption>
               <thead>
                 <tr>
-                  <th scope="col" className="px-2 text-left text-[12.5px] font-semibold text-faint">Category</th>
+                  <th scope="col" className="sticky left-0 z-10 bg-card px-2 text-left text-[12.5px] font-semibold text-faint">Category</th>
                   {chartData.map((d) => (
                     <th key={d.month} scope="col" className="px-1 text-center text-[12px] font-semibold text-faint">
                       {formatMonthShort(d.month)}
@@ -167,7 +195,7 @@ export default function Monthly() {
               <tbody>
                 {topCats.map(({ cat }, ri) => (
                   <tr key={cat}>
-                    <th scope="row" className="max-w-[150px] truncate px-2 text-left text-[13px] font-semibold text-text">
+                    <th scope="row" className="sticky left-0 z-10 max-w-[150px] truncate bg-card px-2 text-left text-[13px] font-semibold text-text">
                       <span
                         aria-hidden="true"
                         className="mr-2 inline-block h-2.5 w-2.5 rounded-full align-middle"
@@ -175,7 +203,7 @@ export default function Monthly() {
                       />
                       {cat}
                     </th>
-                    {chartData.map((d) => {
+                    {fullData.map((d) => {
                       const value = d[cat] || 0
                       const intensity = value / hottest
                       return (
@@ -185,7 +213,7 @@ export default function Monthly() {
                             onClick={() => loadMonth(d.month)}
                             aria-label={`${cat}, ${formatMonth(d.month)}: ${formatRupee(value)}`}
                             title={`${cat} · ${formatMonth(d.month)} · ${formatRupee(value)}`}
-                            className="font-data block h-10 w-full min-w-[64px] rounded-[10px] px-1 text-[11.5px] font-semibold transition-transform hover:scale-[1.04]"
+                            className="font-data block h-10 w-full min-w-[52px] rounded-[10px] px-1 text-[11.5px] font-semibold transition-transform hover:scale-[1.04]"
                             style={{
                               background: value
                                 ? `color-mix(in srgb, ${colorFor(cat, ri)} ${Math.round(14 + intensity * 76)}%, rgb(var(--c-card)))`

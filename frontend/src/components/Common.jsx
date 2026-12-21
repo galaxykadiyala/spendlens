@@ -7,7 +7,7 @@ import Icon from './icons'
 export const inputClass =
   'rounded-[10px] border border-border bg-input px-3 py-2 text-sm text-text shadow-sm transition-colors placeholder:text-faint hover:border-faint/60 focus:border-accent/70'
 export const selectClass =
-  'rounded-[10px] border border-border bg-input px-2.5 py-1.5 text-[13px] font-medium text-text shadow-sm transition-colors hover:border-faint/60 focus:border-accent/70'
+  'min-w-[9.5rem] max-w-full shrink-0 rounded-[10px] border border-border bg-input px-2.5 py-1.5 pr-8 text-[13px] font-medium text-text shadow-sm transition-colors hover:border-faint/60 focus:border-accent/70'
 export const btnClass =
   'inline-flex items-center gap-1.5 rounded-[10px] border border-border bg-card px-3 py-1.5 text-sm font-medium text-muted shadow-sm transition-all hover:-translate-y-px hover:border-faint/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0'
 export const primaryBtnClass = 'btn-primary'

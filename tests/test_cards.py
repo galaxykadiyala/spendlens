@@ -214,3 +214,18 @@ def test_api_card_crud_and_which_card(fresh_db):
         assert client.get(f"/api/cards/{second_id}").status_code == 404
         names = [c["name"] for c in client.get("/api/cards").json()]
         assert names == ["Api Card"]
+
+
+def test_api_cards_expose_masked_last4_only(fresh_db):
+    from fastapi.testclient import TestClient
+    from backend.main import app
+
+    txn = _txn(card="Masked Card", amount=1000.0)
+    txn["card_number"] = "4111 1111 1111 1234"
+    db.insert_transactions([txn, _txn(card="Plain Card", amount=500.0)])
+    with TestClient(app) as client:
+        listed = {c["card"]: c for c in client.get("/api/cards").json()}
+    assert listed["Masked Card"]["last4"] == "1234"
+    assert listed["Plain Card"]["last4"] is None
+    # Nothing beyond the last four digits is exposed.
+    assert "4111" not in str(listed["Masked Card"])

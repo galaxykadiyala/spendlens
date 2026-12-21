@@ -18,7 +18,11 @@
  * text/background token pair is verified by
  * `node scripts/check-theme-contrast.mjs` (WCAG AA, >= 4.5:1).
  */
-:root {
+/* Light tokens apply both as the no-attribute default AND under an
+   explicit [data-theme='light'], so a persisted light choice can never
+   fall through to dark values if any other rule redefines :root. */
+:root,
+:root[data-theme='light'] {
   --c-bg: 247 247 245;
   --c-card: 255 255 255;
   --c-surface: 240 241 246;

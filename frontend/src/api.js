@@ -62,7 +62,7 @@ export const api = {
 
 // Shared category palette (stable colors across charts).
 export const CATEGORY_COLORS = {
-  Fuel: '#e8930c',
+  Fuel: '#d97742',
   Groceries: '#12a150',
   'Food Delivery': '#e5484d',
   'Food & Dining': '#f06a8a',
@@ -70,18 +70,18 @@ export const CATEGORY_COLORS = {
   Education: '#8b7cf0',
   Shopping: '#e563b8',
   'Health & Wellness': '#1db584',
-  Transport: '#d9a406',
+  Transport: '#b98a2f',
   'Bills & Utilities': '#4a90e2',
   Subscriptions: '#a86fe0',
   'Personal Care': '#f08cae',
-  'Household Help': '#e8a33d',
+  'Household Help': '#c98a4b',
   Entertainment: '#17a8c4',
   Kids: '#4cb944',
   Insurance: '#6f7fe8',
   Investments: '#14b8a6',
   Travel: '#1d9bd1',
   Rent: '#c95fd6',
-  Jewellery: '#c99a06',
+  Jewellery: '#a98a3a',
   'Fees & Charges': '#e05d5d',
   Refunds: '#1db584',
   Cashback: '#4cb944',
@@ -99,8 +99,8 @@ export const CATEGORIES = [
 ]
 
 export const PALETTE = [
-  '#6352e8', '#12a150', '#2f9fd8', '#e563b8', '#e8930c', '#17a8c4',
-  '#4a90e2', '#a86fe0', '#1db584', '#f06a8a', '#6f7fe8', '#d9a406',
+  '#6352e8', '#12a150', '#2f9fd8', '#e563b8', '#008091', '#17a8c4',
+  '#4a90e2', '#a86fe0', '#1db584', '#f06a8a', '#6f7fe8', '#d97742',
 ]
 
 export function colorFor(category, i = 0) {

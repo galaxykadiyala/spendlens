@@ -9,6 +9,7 @@ import Transactions from './pages/Transactions'
 import Insights from './pages/Insights'
 import Review from './pages/Review'
 import Rewards from './pages/Rewards'
+import Emi from './pages/Emi'
 
 export default function App() {
   return (
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="/cards" element={<Cards />} />
           <Route path="/merchants" element={<Merchants />} />
           <Route path="/rewards" element={<Rewards />} />
+          <Route path="/emi" element={<Emi />} />
           <Route path="/transactions" element={<Transactions />} />
           <Route path="/insights" element={<Insights />} />
           <Route path="/review" element={<Review />} />

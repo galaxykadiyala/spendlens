@@ -1,0 +1,360 @@
+"""EMI detection and derived EMI plans for SpendLens.
+
+EMI rows are recognised from the transaction description (and the raw
+statement line, where some parsers strip an "EMI" badge from the cleaned
+description). Plans are a *derived view* over stored transactions — there
+is no separate ``emi_plans`` table to keep in sync, so exclusions and
+re-parses are reflected automatically.
+
+Grouping is by card + normalised merchant. Where a description carries an
+instalment counter ("EMI 3/12", "INSTALMENT 03 OF 12") the tenure and the
+remaining count are inferred from it; where only a tenure is present
+("12 MONTH EMI") the remaining count assumes the first row seen was the
+first instalment, and that assumption is labelled in ``remaining_basis``.
+
+Nothing here excludes or re-types a transaction. In particular, when an
+original purchase and EMI debits for the same merchant both appear (the
+classic double-count: the full purchase in month 1 plus monthly EMI
+debits), the plan is flagged in ``double_count_risk`` for the user to
+review — the rows themselves are left exactly as parsed.
+"""
+
+import hashlib
+import re
+from collections import defaultdict
+from datetime import date
+from statistics import median
+
+try:
+    from backend.categorizer import normalize_merchant
+except ImportError:  # running from inside backend/
+    from categorizer import normalize_merchant
+
+# Word-boundary EMI markers. \bEMI\b deliberately does not match
+# "PREMIUM"; "MER EMI" / "SMART EMI" are covered by the bare EMI token.
+_EMI_RE = re.compile(r"\bEMI\b", re.IGNORECASE)
+_INSTALMENT_RE = re.compile(r"\bINSTAL{1,2}MENT\b|\bINSTL\b", re.IGNORECASE)
+_PRINCIPAL_RE = re.compile(r"\bPRINCIPAL\b|\bPRIN\b", re.IGNORECASE)
+_INTEREST_RE = re.compile(r"\bINTEREST\b|\bINT\b", re.IGNORECASE)
+
+# "EMI 3/12", "INSTALMENT 03 OF 12", "3/12 EMI", "EMI (3 OF 12)".
+_COUNTER_RES = [
+    re.compile(r"\b(?:EMI|INSTAL{1,2}MENT|INSTL)\b[^0-9]{0,12}(\d{1,2})\s*(?:/|OF)\s*(\d{1,2})\b",
+               re.IGNORECASE),
+    re.compile(r"\b(\d{1,2})\s*/\s*(\d{1,2})\b[^0-9]{0,12}\b(?:EMI|INSTAL{1,2}MENT|INSTL)\b",
+               re.IGNORECASE),
+]
+# "12 MONTH EMI", "EMI TENURE 12", "TENURE 12 MONTHS".
+_TENURE_RES = [
+    re.compile(r"\b(\d{1,2})\s*(?:MONTH|MTH|MO)\b[^0-9]{0,8}\bEMI\b", re.IGNORECASE),
+    re.compile(r"\bEMI\b[^0-9]{0,8}(\d{1,2})\s*(?:MONTH|MTH|MO)\b", re.IGNORECASE),
+    re.compile(r"\bTENURE\b[^0-9]{0,8}(\d{1,2})\b", re.IGNORECASE),
+]
+
+# Rows that mention EMI but are not an instalment debit.
+_NON_INSTALMENT_RE = re.compile(
+    r"\bREVERSAL\b|\bREFUND\b|EMI\s+(?:CONVERSION\s+)?(?:FEE|CHARGE|PROCESSING)"
+    r"|(?:FEE|CHARGE)\s+(?:FOR\s+)?EMI\b|CONVERT\s+TO\s+EMI|ELIGIBLE\s+FOR\s+EMI",
+    re.IGNORECASE,
+)
+
+# Tokens stripped before deriving the merchant name from an EMI description.
+_STRIP_RES = [
+    re.compile(r"\b\d{1,2}\s*(?:/|OF)\s*\d{1,2}\b", re.IGNORECASE),
+    re.compile(r"\b(?:NO[-\s]?COST|MER|SMART)?\s*EMI\b", re.IGNORECASE),
+    re.compile(r"\bINSTAL{1,2}MENT\b|\bINSTL\b", re.IGNORECASE),
+    re.compile(r"\bPRINCIPAL\b|\bPRIN\b|\bINTEREST\b|\bINT\b", re.IGNORECASE),
+    re.compile(r"\bTENURE\b\s*\d{0,2}", re.IGNORECASE),
+    re.compile(r"\b\d{1,2}\s*(?:MONTHS?|MTH|MO)\b", re.IGNORECASE),
+    re.compile(r"\bLOAN\b", re.IGNORECASE),
+]
+
+
+def _counter(text):
+    """(instalment_no, tenure) from an explicit counter, else (None, None)."""
+    for rx in _COUNTER_RES:
+        m = rx.search(text or "")
+        if m:
+            no, tenure = int(m.group(1)), int(m.group(2))
+            if 1 <= no <= tenure <= 60:
+                return no, tenure
+    return None, None
+
+
+def _tenure(text):
+    for rx in _TENURE_RES:
+        m = rx.search(text or "")
+        if m and 2 <= int(m.group(1)) <= 60:
+            return int(m.group(1))
+    return None
+
+
+def _merchant_from(text):
+    cleaned = text or ""
+    for rx in _STRIP_RES:
+        cleaned = rx.sub(" ", cleaned)
+    cleaned = re.sub(r"[^A-Za-z0-9&'+\- ]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -")
+    return normalize_merchant(cleaned)
+
+
+def detect_emi(row):
+    """Return EMI metadata for a transaction dict, or None if not an EMI debit.
+
+    Result: ``{merchant, component, instalment_no, tenure_months}`` where
+    component is ``principal`` / ``interest`` / ``combined`` (a single debit
+    covering both, or no split stated). Credit rows and EMI fees/reversals
+    are not instalments and return None.
+    """
+    if not row or row.get("is_credit"):
+        return None
+    description = row.get("description") or ""
+    raw = row.get("raw_description") or ""
+    text = f"{description} {raw}".strip()
+    if not (_EMI_RE.search(text) or _INSTALMENT_RE.search(text)):
+        return None
+    if _NON_INSTALMENT_RE.search(text):
+        return None
+
+    instalment_no, tenure = _counter(text)
+    if tenure is None:
+        tenure = _tenure(text)
+
+    # Component split only counts when it labels this row; check the
+    # description first, then the raw line.
+    component = "combined"
+    for source in (description, raw):
+        if _PRINCIPAL_RE.search(source) and not _INTEREST_RE.search(source):
+            component = "principal"
+            break
+        if _INTEREST_RE.search(source) and not _PRINCIPAL_RE.search(source):
+            component = "interest"
+            break
+
+    # Prefer the cleaned description for the merchant (raw lines carry
+    # dates, amounts and rewards columns); fall back to the raw line when
+    # the description was nothing but EMI tokens.
+    merchant = _merchant_from(description) or _merchant_from(raw)
+    return {
+        "merchant": merchant or "Unknown",
+        "component": component,
+        "instalment_no": instalment_no,
+        "tenure_months": tenure,
+    }
+
+
+def _month_add(yyyymm, offset):
+    year, month = int(yyyymm[:4]), int(yyyymm[5:7])
+    total = (year * 12 + month - 1) + offset
+    return f"{total // 12:04d}-{total % 12 + 1:02d}"
+
+
+def _round(x):
+    return round(float(x or 0), 2)
+
+
+def _double_count_risk(plan_rows, monthly_amount, tenure, all_rows,
+                       card, merchant_key, first_month):
+    """Flag a possible original-purchase + EMI double count. Flag only.
+
+    Two candidate shapes, both same card + same normalised merchant and
+    not themselves EMI rows:
+      * amount ≈ monthly × tenure near the first EMI month (the original
+        purchase left on the card alongside the EMI debits), or
+      * amount ≈ one monthly debit inside the EMI window (an untagged
+        instalment, or the same debit counted twice).
+    """
+    if not monthly_amount:
+        return None
+    candidates = []
+    for row in all_rows:
+        if row.get("is_credit") or detect_emi(row) is not None:
+            continue
+        if (row.get("card") or "") != card:
+            continue
+        if normalize_merchant(row.get("description") or "").lower() != merchant_key:
+            continue
+        amount = float(row.get("amount") or 0)
+        month = (row.get("date") or "")[:7]
+        if not amount or not month:
+            continue
+        reason = None
+        if tenure and abs(amount - monthly_amount * tenure) <= 0.10 * monthly_amount * tenure:
+            if _month_add(first_month, -3) <= month <= _month_add(first_month, 1):
+                reason = ("amount is close to the full EMI value "
+                          f"(monthly × {tenure}) near the first instalment — "
+                          "possible original purchase counted as well as the EMI debits")
+        if reason is None and abs(amount - monthly_amount) <= 0.02 * monthly_amount:
+            last_month = max((r.get("date") or "")[:7] for r in plan_rows)
+            if first_month <= month <= _month_add(last_month, 1):
+                reason = ("amount matches one monthly EMI debit but the row is "
+                          "not tagged as EMI — possible untagged instalment or duplicate")
+        if reason:
+            candidates.append({
+                "transaction_id": row.get("id"),
+                "date": row.get("date"),
+                "description": row.get("description"),
+                "amount": _round(amount),
+                "reason": reason,
+            })
+    if not candidates:
+        return None
+    return {
+        "level": "review",
+        "candidates": candidates,
+        "note": ("Flagged for review only — nothing was excluded or changed. "
+                 "If the original purchase was converted to EMI, excluding "
+                 "one side avoids counting it twice."),
+    }
+
+
+def build_emi_plans(transactions, today=None):
+    """Derive EMI plans from transaction dicts. Returns the API payload.
+
+    ``transactions`` are dicts as stored (date, description,
+    raw_description, amount, card, is_credit, id). Excluded rows should be
+    filtered by the caller, matching the other aggregates.
+    """
+    today = today or date.today()
+    if isinstance(today, str):
+        today = date.fromisoformat(today)
+    rows = [r for r in (transactions or []) if r.get("date")]
+
+    groups = {}
+    for row in rows:
+        meta = detect_emi(row)
+        if meta is None:
+            continue
+        key = (row.get("card") or "Unknown", meta["merchant"].lower())
+        groups.setdefault(key, {"merchant": meta["merchant"], "rows": []})
+        groups[key]["rows"].append((row, meta))
+
+    plans = []
+    for (card, merchant_key), group in groups.items():
+        entries = sorted(group["rows"], key=lambda e: (e[0]["date"], e[0].get("id") or 0))
+
+        # Schedule: one entry per month, principal/interest split kept.
+        by_month = {}
+        for row, meta in entries:
+            month = row["date"][:7]
+            slot = by_month.setdefault(month, {
+                "month": month, "date": row["date"], "amount": 0.0,
+                "principal": 0.0, "interest": 0.0, "combined": 0.0,
+                "instalment_no": None, "transaction_ids": [],
+            })
+            amount = float(row.get("amount") or 0)
+            slot["amount"] += amount
+            slot[meta["component"]] += amount
+            slot["date"] = min(slot["date"], row["date"])
+            if meta["instalment_no"]:
+                slot["instalment_no"] = max(slot["instalment_no"] or 0,
+                                            meta["instalment_no"])
+            if row.get("id") is not None:
+                slot["transaction_ids"].append(row["id"])
+        schedule = [by_month[m] for m in sorted(by_month)]
+        for slot in schedule:
+            for field in ("amount", "principal", "interest", "combined"):
+                slot[field] = _round(slot[field])
+
+        tenure = max((m["tenure_months"] for _, m in entries
+                      if m["tenure_months"]), default=None)
+        numbered = [(r["date"], m["instalment_no"]) for r, m in entries
+                    if m["instalment_no"]]
+        latest_no = numbered[-1][1] if numbered else None
+        # A counter that goes backwards means two plans for the same
+        # merchant were merged into one group — say so rather than guess.
+        counter_reset = any(b < a for (_, a), (_, b) in zip(numbered, numbered[1:]))
+
+        months_seen = len(schedule)
+        first_month, last_month = schedule[0]["month"], schedule[-1]["month"]
+        if tenure and latest_no:
+            # Unnumbered instalments after the last counter still count:
+            # "1/12" in Feb plus a plain EMI debit in Mar means 2 paid.
+            last_counter_month = numbered[-1][0][:7]
+            extra = ((int(last_month[:4]) - int(last_counter_month[:4])) * 12
+                     + int(last_month[5:7]) - int(last_counter_month[5:7]))
+            effective_latest = max(latest_no + max(extra, 0), months_seen)
+            remaining = max(tenure - effective_latest, 0)
+            remaining_basis = "instalment counter in description"
+        elif tenure:
+            remaining = max(tenure - months_seen, 0)
+            remaining_basis = "tenure minus instalments seen (assumes first seen was the first)"
+        else:
+            remaining, remaining_basis = None, None
+
+        monthly_amount = schedule[-1]["amount"] if schedule else 0.0
+        last_seen = max(r["date"] for r, _ in entries)
+        recently_seen = (today - date.fromisoformat(last_seen)).days <= 62
+        if remaining == 0:
+            status = "completed"
+        elif remaining is not None or recently_seen:
+            status = "active"
+        else:
+            status = "unknown"
+
+        plan = {
+            "id": hashlib.sha256(f"{card}|{merchant_key}".encode()).hexdigest()[:12],
+            "card": card,
+            "merchant": group["merchant"],
+            "status": status,
+            "monthly_amount": _round(monthly_amount),
+            "average_monthly_amount": _round(median([s["amount"] for s in schedule])),
+            "total_paid": _round(sum(s["amount"] for s in schedule)),
+            "principal_paid": _round(sum(s["principal"] for s in schedule)),
+            "interest_paid": _round(sum(s["interest"] for s in schedule)),
+            "instalments_seen": months_seen,
+            "tenure_months": tenure,
+            "latest_instalment_no": latest_no,
+            "remaining_instalments": remaining,
+            "remaining_basis": remaining_basis,
+            # Estimate: latest monthly debit × remaining. With a
+            # principal/interest split the interest part shrinks, so this
+            # slightly overstates the true remainder.
+            "remaining_amount_estimate": (
+                _round(monthly_amount * remaining) if remaining is not None else None
+            ),
+            "first_seen": min(r["date"] for r, _ in entries),
+            "last_seen": last_seen,
+            "next_expected_month": (
+                _month_add(last_month, 1) if remaining != 0 else None
+            ),
+            "counter_reset": counter_reset,
+            "schedule": schedule,
+            "double_count_risk": _double_count_risk(
+                [r for r, _ in entries], monthly_amount, tenure, rows,
+                card, merchant_key, first_month),
+        }
+        plans.append(plan)
+
+    plans.sort(key=lambda p: (p["status"] == "completed", -p["monthly_amount"],
+                              p["merchant"].lower()))
+
+    # Projected outflow for the next 12 months from each active plan's
+    # next expected month. Plans with unknown remaining are not projected.
+    projected = defaultdict(float)
+    for plan in plans:
+        if plan["status"] != "active" or not plan["remaining_instalments"]:
+            continue
+        for i in range(min(plan["remaining_instalments"], 24)):
+            projected[_month_add(plan["next_expected_month"], i)] += plan["monthly_amount"]
+    projected_monthly = [
+        {"month": month, "amount": _round(amount)}
+        for month, amount in sorted(projected.items())
+    ][:12]
+
+    active = [p for p in plans if p["status"] == "active"]
+    flagged = [p for p in plans if p["double_count_risk"]]
+    return {
+        "summary": {
+            "plan_count": len(plans),
+            "active_plans": len(active),
+            "completed_plans": sum(1 for p in plans if p["status"] == "completed"),
+            "monthly_outflow": _round(sum(p["monthly_amount"] for p in active)),
+            "total_paid": _round(sum(p["total_paid"] for p in plans)),
+            "remaining_amount_estimate": _round(sum(
+                p["remaining_amount_estimate"] or 0 for p in plans)),
+            "flagged_plans": len(flagged),
+        },
+        "plans": plans,
+        "projected_monthly": projected_monthly,
+    }

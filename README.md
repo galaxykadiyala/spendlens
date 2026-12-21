@@ -312,6 +312,7 @@ Backend at `http://localhost:8000` (docs at `/docs`). Aggregate endpoints ignore
 | GET | `/api/monthly` | `{month, category, total}` rows for the stacked chart |
 | GET | `/api/merchants` | Top merchants (grouped by normalized name) |
 | GET | `/api/cards` | Per-card totals and category splits |
+| GET | `/api/emi` | Derived EMI plans: schedule, monthly outflow, remaining estimate, double-count flags |
 | GET | `/api/insights` | Red / amber / green spending insights |
 | GET | `/api/rewards/summary` | Reward-point summaries per card/month |
 | GET | `/api/rewards/rates` | Effective earn rate (points per ₹100) per card |

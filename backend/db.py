@@ -1142,6 +1142,48 @@ def upsert_statement(statement):
         conn.close()
 
 
+def dedupe_statements(statements):
+    """Collapse duplicate statement rows for the same card + period.
+
+    The same statement can land twice under different source files
+    (re-download, body-only capture plus PDF). Key on card + period end
+    (falling back to due date, then statement month) and merge fields,
+    preferring non-null values from the most complete / newest row.
+    """
+    def completeness(stmt):
+        return (
+            sum(1 for f in ("total_due", "minimum_due", "due_date",
+                            "period_start", "period_end")
+                if stmt.get(f) is not None),
+            stmt.get("txn_count") or 0,
+            stmt.get("id") or 0,
+        )
+
+    groups = {}
+    order = []
+    for stmt in statements or []:
+        key = (
+            stmt.get("card"),
+            stmt.get("period_end") or stmt.get("due_date")
+            or stmt.get("statement_month") or stmt.get("source_file"),
+        )
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(stmt)
+    out = []
+    for key in order:
+        rows = sorted(groups[key], key=completeness, reverse=True)
+        merged = dict(rows[0])
+        for row in rows[1:]:
+            for field, value in row.items():
+                if merged.get(field) is None and value is not None:
+                    merged[field] = value
+        out.append(merged)
+    return out
+
+
+
 def get_statements(card=None, limit=None):
     """All statement records, most recent due date first (undated last)."""
     conn = connect()
@@ -1155,10 +1197,11 @@ def get_statements(card=None, limit=None):
             params.append(card)
         sql += (" ORDER BY (due_date IS NULL), due_date DESC, "
                 "statement_month DESC, id DESC")
+        rows = dedupe_statements(
+            [dict(r) for r in conn.execute(sql, params).fetchall()])
         if limit is not None:
-            sql += " LIMIT ?"
-            params.append(int(limit))
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+            rows = rows[: int(limit)]
+        return rows
     finally:
         conn.close()
 
@@ -1193,6 +1236,28 @@ def _is_payment_row(row):
     return bool(row.get("is_credit")) and is_payment_like(row.get("description"))
 
 
+def _effective_period_end(stmt):
+    """Period end, estimated when the header extraction missed it.
+
+    Falls back to the end of the statement month, then to ~15 days
+    before the due date (typical grace period), so payment allocation
+    still works for statements with incomplete headers.
+    """
+    period_end = _as_date(stmt.get("period_end"))
+    if period_end:
+        return period_end
+    month = str(stmt.get("statement_month") or "")
+    if len(month) == 7:
+        try:
+            year, mon = int(month[:4]), int(month[5:7])
+            nxt = date(year + (mon == 12), mon % 12 + 1, 1)
+            return nxt - timedelta(days=1)
+        except ValueError:
+            pass
+    due = _as_date(stmt.get("due_date"))
+    return due - timedelta(days=15) if due else None
+
+
 def enrich_statements_with_payment_status(statements, transactions, today=None):
     """Return copies of statement dicts with payment-status fields added.
 
@@ -1225,7 +1290,7 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
     ``is_overdue`` (past due and not paid).
     """
     today = _as_date(today) or date.today()
-    enriched = [dict(s) for s in statements]
+    enriched = dedupe_statements([dict(s) for s in statements])
 
     payments_by_card = {}
     latest_txn_by_card = {}
@@ -1248,7 +1313,7 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
     latest_period_end_by_card = {}
     for stmt in enriched:
         card = stmt.get("card")
-        period_end = _as_date(stmt.get("period_end"))
+        period_end = _effective_period_end(stmt)
         if card and period_end:
             if (card not in latest_period_end_by_card
                     or period_end > latest_period_end_by_card[card]):
@@ -1262,19 +1327,23 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
         ordered = sorted(
             card_statements,
             key=lambda s: (
-                _as_date(s.get("period_end")) or _as_date(s.get("due_date"))
-                or date.min,
+                _effective_period_end(s) or date.min,
                 s.get("id") or 0,
             ),
         )
         payments = list(payments_by_card.get(card, []))
-        for stmt in ordered:
-            period_end = _as_date(stmt.get("period_end"))
+        for idx, stmt in enumerate(ordered):
+            period_end = _effective_period_end(stmt)
             total_due = stmt.get("total_due")
+            # Payments after the next statement's period end belong to
+            # that statement, not this one.
+            window_end = None
+            if idx + 1 < len(ordered):
+                window_end = _effective_period_end(ordered[idx + 1])
             allocated = 0.0
             count = 0
             last_payment = None
-            if period_end is not None and total_due is not None:
+            if period_end is not None:
                 remaining_payments = []
                 for pay_date, amount in payments:
                     # A payment made during (or before) the statement
@@ -1282,11 +1351,20 @@ def enrich_statements_with_payment_status(statements, transactions, today=None):
                     if pay_date <= period_end:
                         remaining_payments.append((pay_date, amount))
                         continue
-                    needed = float(total_due) - allocated
-                    if needed <= 0:
+                    if total_due is None and window_end is not None and pay_date > window_end:
                         remaining_payments.append((pay_date, amount))
                         continue
-                    take = min(amount, needed)
+                    if total_due is not None:
+                        needed = float(total_due) - allocated
+                        if needed <= 0:
+                            remaining_payments.append((pay_date, amount))
+                            continue
+                        take = min(amount, needed)
+                    else:
+                        # Total unknown: still record payments in this
+                        # statement's window as paid-so-far instead of
+                        # leaving them stuck for every later statement.
+                        take = amount
                     allocated += take
                     count += 1
                     last_payment = pay_date

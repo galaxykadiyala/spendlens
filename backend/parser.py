@@ -1951,7 +1951,17 @@ _TOTAL_DUE_LABELS = (
     r"balance\s+due",
     r"net\s+outstanding(?:\s+balance)?",
     r"total\s+outstanding(?:\s+balance)?",
-    r"total\s+due",
+    r"total\s+due(?:\s+amount)?",
+    r"total\s+bill\s+amount",
+    r"statement\s+balance",
+    r"new\s+balance",
+    r"outstanding\s+(?:balance|amount)",
+    r"closing\s+balance",
+    r"balance\s+payable",
+    r"net\s+payable",
+    r"payable\s+amount",
+    r"amount\s+to\s+pay",
+    r"bill\s+amount",
     r"(?<!minimum )(?<!min\. )(?<!min )amount\s+due",
 )
 _MINIMUM_DUE_LABELS = (
@@ -1962,6 +1972,9 @@ _MINIMUM_DUE_LABELS = (
     r"minimum\s+payable",
     r"minimum\s+payment",
     r"minimum\s+due",
+    r"minimum\s+amount\s+to\s+pay",
+    r"min\.?\s+due",
+    r"minimum\s+to\s+pay",
 )
 _DUE_DATE_LABELS = (
     r"payment\s+due\s+date",
@@ -1969,9 +1982,12 @@ _DUE_DATE_LABELS = (
     r"pay\s+by\s+date",
     r"last\s+date\s+(?:for|of)\s+payment",
     r"payment\s+by",
+    r"pay\s+by\b",
+    r"due\s+on",
+    r"last\s+date\s+to\s+pay",
 )
 # Amount with optional currency marker; Indian comma grouping included.
-_SUMMARY_AMOUNT = r"(?:₹|rs\.?|inr)?[^\S\n]*([\d,]+(?:\.\d{1,2})?)"
+_SUMMARY_AMOUNT = r"(?:₹|rs\.?|inr)?[^\S\n]*(-?[\d,]+(?:\.\d{1,2})?)"
 # Date shapes seen in statement headers.
 _SUMMARY_DATE = (
     r"(\d{1,2}[\s/-][A-Za-z]{3,9}[\s/-]\d{2,4}"
@@ -2009,9 +2025,9 @@ def _find_labeled(text, labels, value_pattern):
     value precedes it from swallowing the next field's number.
     """
     patterns = (
-        lambda label: label + r"[^\S\n]*[:\-]?[^\S\n]*" + value_pattern,
+        lambda label: label + r"[^\S\n]*[:=\-]?[^\S\n]*(?:\((?:₹|rs\.?|inr)\))?[^\S\n]*" + value_pattern,
         lambda label: value_pattern + r"[^\S\n]{1,4}" + label + r"\b",
-        lambda label: label + r"[^\S\n]*[:\-]?[^\S\n]*\n[^\S\n]*" + value_pattern,
+        lambda label: label + r"[^\S\n]*[:=\-]?[^\S\n]*(?:\((?:₹|rs\.?|inr)\))?[^\S\n]*\n[^\S\n]*" + value_pattern,
     )
     for make in patterns:
         for label in labels:
@@ -2031,6 +2047,47 @@ def _summary_amount(text, labels):
         return None
 
 
+def _summary_column_layout(text):
+    """Header box printed as a label row over a value row.
+
+    e.g. "Total Amount Due  Minimum Amount Due  Payment Due Date" on one
+    line and "12,345.00  500.00  01 Jan 2027" on the next. Label-then-value
+    matching cannot read this (every label would swallow the first
+    value), so map values to labels by column order instead.
+    """
+    lines = [ln for ln in (text or "").splitlines()]
+    label_specs = (
+        ("total_due", _TOTAL_DUE_LABELS),
+        ("minimum_due", _MINIMUM_DUE_LABELS),
+        ("due_date", _DUE_DATE_LABELS),
+    )
+    for i, line in enumerate(lines[:-1]):
+        found = []
+        for field, labels in label_specs:
+            for label in labels:
+                m = re.search(label, line, re.IGNORECASE)
+                if m:
+                    found.append((m.start(), field))
+                    break
+        fields = {f for _, f in found}
+        if len(fields) < 2 or "total_due" not in fields:
+            continue
+        value_line = next((ln for ln in lines[i + 1:i + 4] if ln.strip()), "")
+        amounts = [float(a.replace(",", ""))
+                   for a in re.findall(r"-?[\d,]+\.\d{2}", value_line)]
+        dates = re.findall(_SUMMARY_DATE, value_line)
+        out = {}
+        amount_fields = [f for _, f in sorted(found) if f != "due_date"]
+        for field, amount in zip(amount_fields, amounts):
+            out[field] = round(amount, 2)
+        if "due_date" in fields and dates:
+            out["due_date"] = _parse_any_date(dates[0])
+        if out.get("total_due") is not None:
+            return out
+    return {}
+
+
+
 def extract_statement_summary(text, card=None):
     """Extract header figures from statement text, best-effort and generic.
 
@@ -2048,10 +2105,16 @@ def extract_statement_summary(text, card=None):
     due_raw = _find_labeled(text, _DUE_DATE_LABELS, _SUMMARY_DATE)
     due_date = _parse_any_date(due_raw) if due_raw else None
 
+    column = _summary_column_layout(text)
+    if column:
+        total_due = column.get("total_due", total_due)
+        minimum_due = column.get("minimum_due", minimum_due)
+        due_date = column.get("due_date") or due_date
+
     # Statement period: "<label> 05 Apr 2026 to 04 May 2026" (also - / –).
     period_start = period_end = None
     m = re.search(
-        r"(?:statement|billing)\s+(?:period|cycle)[^\n0-9A-Za-z]{0,6}"
+        r"(?:statement|billing|transaction)?\s*(?:period|cycle)(?:\s+from)?[^\n0-9A-Za-z]{0,6}"
         + _SUMMARY_DATE + r"\s*(?:to|through|[-–—])\s*" + _SUMMARY_DATE,
         text, re.IGNORECASE,
     )

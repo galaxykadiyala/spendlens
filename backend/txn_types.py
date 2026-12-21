@@ -56,6 +56,26 @@ _PAYMENT_PATTERNS = (
     r"cash\s+(?:payment|deposit)\b.*(?:card|payment)?",
     r"payment\s+adjustment",
     r"credit\s+card\s+payment",
+    # Bill-pay channels / transfer credits that settle the card. These
+    # wordings often carry no literal "payment" (a bare channel name or
+    # reference), which previously typed them as refunds and netted
+    # them against spend.
+    r"\bcred\b",
+    r"\bbill\s*pay\b",
+    r"\bcard\s+bill\b",
+    r"payment\s+(?:from|against|towards|done)",
+    r"(?:amount|funds?)\s+received",
+    r"received\s+from",
+    r"transfer\s+from",
+    r"inward\s+(?:neft|imps|rtgs|transfer|credit)",
+    r"^(?:neft|imps|rtgs|upi|bbps|ach|nach|ecs)\b",
+    r"\b(?:ach|nach)\s+credit\b",
+    r"standing\s+instruction",
+    r"\bsi\s+payment\b",
+    r"auto\s*pay",
+    r"direct\s+credit",
+    r"\bpymt\b",
+    r"paid\s+via",
 )
 _CASHBACK_PATTERNS = (
     r"cash\s*back",
@@ -176,6 +196,13 @@ def normalize_type(row):
     """Return a valid txn_type for a row dict, deriving it when absent."""
     txn_type = str((row or {}).get("txn_type") or "").strip().lower()
     if txn_type in TXN_TYPES:
+        # Rows stored before a payment wording was recognised may carry
+        # a stale "refund" type. A credit whose description reads like a
+        # bill payment is a payment, never a spend-reducing refund.
+        if txn_type in ("refund", "debit") and (
+            bool((row or {}).get("is_credit")) or txn_type != "debit"
+        ) and is_payment_like((row or {}).get("description")):
+            return "payment"
         return txn_type
     is_credit = bool((row or {}).get("is_credit"))
     amount = (row or {}).get("amount") or 0

@@ -155,12 +155,19 @@ BANKS = {
         "env": "PDF_PASSWORD_AXIS",
     },
     "federal": {
-        "senders": ["federalbank.co.in", "federal.bank.in"],
-        "filename_markers": ["federal"],
+        "senders": ["federalbank.co.in", "federal.bank.in",
+                    "federalbank.com"],
+        "filename_markers": ["federal", "fedone"],
         "env": "PDF_PASSWORD_FEDERAL",
     },
     "sc": {
-        "senders": ["sc.com", "standardchartered.com", "sc.bank.in"],
+        # Card eStatements come from Global.E-Statement-IN@sc.com with
+        # subjects like "Your eStatement for Nov is now available
+        # ID:<IN-CC-E-...>" — no "credit card" wording; the IN-CC marker
+        # in the ID is what identifies them as card (not account)
+        # statements. See CARD_SUBJECT_PATTERNS.
+        "senders": ["global.e-statement-in@sc.com", "sc.com",
+                    "standardchartered.com", "sc.bank.in"],
         "filename_markers": ["stanchart", "standardchartered", "scstatement"],
         "env": "PDF_PASSWORD_SC",
     },
@@ -188,7 +195,7 @@ CARDS = [
      ["amex", "privilege"]),
     ("FEDERAL_ONE", "Federal One", "federal", ["federal"]),
     ("STANDARD_CHARTERED", "Standard Chartered", "sc",
-     ["standardchartered", "stanchart", "ultimate"]),
+     ["standardchartered", "stanchart", "ultimate", "incc"]),
 ]
 CARD_BY_SUFFIX = {suffix: (label, bank, markers)
                   for suffix, label, bank, markers in CARDS}
@@ -249,8 +256,16 @@ CARD_SUBJECT_PATTERNS = {
     "icici": r"amazon pay|credit card",
     "indusind": r"credit card",
     "axis": r"credit card|one glance|horizon|amex",
-    "federal": r"credit card",
-    "sc": r"credit card|ultimate",
+    # Federal One is the card name; Signet/Imperio/Celesta are Federal's
+    # other card lines. A bank-account statement subject carries none of
+    # these. (Pattern unverified against a real Federal statement email
+    # until a dry-run surfaces one.)
+    "federal": r"credit card|federal one|one card|signet|imperio|celesta",
+    # SC card eStatements have no "credit card" wording: "Your eStatement
+    # for Nov is now available ID:<IN-CC-E-...>". The IN-CC marker in the
+    # ID is the discriminator — an account eStatement would carry a
+    # different ID pattern and stays excluded.
+    "sc": r"credit card|ultimate|in-cc",
 }
 _CARD_SUBJECT_RES = {bank: re.compile(pat, re.IGNORECASE)
                      for bank, pat in CARD_SUBJECT_PATTERNS.items()}
@@ -434,7 +449,9 @@ def search_statement_messages(conn, banks, since):
         for sender in BANKS[bank]["senders"]:
             # SUBJECT narrows server-side: without it every bank email with
             # an attachment is a "candidate" (2000+ in a real mailbox).
-            for term in ("statement", "e-statement"):
+            # "eStatement" (one word, SC's wording) included explicitly:
+            # Gmail subject tokenisation may not match it via "statement".
+            for term in ("statement", "e-statement", "eStatement"):
                 criteria = (f'(FROM "{sender}" SINCE {since_str} '
                             f'SUBJECT "{term}" HASATTACHMENT)')
                 # HASATTACHMENT is a Gmail IMAP extension; fall back if rejected.

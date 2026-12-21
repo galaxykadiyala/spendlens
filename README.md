@@ -184,7 +184,9 @@ python fetch_statements.py --include-year-end  # also fetch HDFC Year-End (see w
 ```
 
 Only monthly **credit-card** statements are fetched: a subject must carry a
-card marker (card name or "credit card"), so bank-account statements (HDFC
+card marker (card name or "credit card" — Standard Chartered's card
+eStatements from Global.E-Statement-IN@sc.com carry an `IN-CC` marker in
+the subject ID instead, which counts), so bank-account statements (HDFC
 Combined Email Statement, ICICI Bank Statement, …), HDFC Year-End summaries
 (unless `--include-year-end`), payment/alert mail, and non-statement
 attachments (Most Important Terms & Conditions / MITC / key facts) are

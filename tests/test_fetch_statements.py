@@ -376,6 +376,53 @@ def test_icici_bank_account_statement_excluded():
         assert fs.is_statement_subject(card_subject, bank=bank), bank
 
 
+def test_sc_estatement_detected_by_in_cc_marker():
+    # Galaxy's real SC mail: no "credit card" wording anywhere; the
+    # IN-CC marker in the ID identifies it as a card statement.
+    subject = ("Your eStatement for Nov is now available "
+               "ID:<IN-CC-E-1123223040-2093707083>")
+    assert fs.bank_for_sender("Global.E-Statement-IN@sc.com") == "sc"
+    assert fs.is_statement_subject(subject, bank="sc")
+    assert fs.detect_card(subject, "sc") == "STANDARD_CHARTERED"
+    # An account eStatement (different ID pattern) stays excluded.
+    account = ("Your eStatement for Nov is now available "
+               "ID:<IN-AC-E-1123223040-2093707083>")
+    keep, reason = fs.classify_subject(account, bank="sc")
+    assert not keep and "bank-account" in reason
+
+
+def test_federal_card_subject_variants():
+    # Unverified against a real Federal statement email yet; patterns
+    # cover the card name/lines while account statements stay out.
+    assert fs.bank_for_sender("alerts@federalbank.co.in") == "federal"
+    assert fs.bank_for_sender("statements@federal.bank.in") == "federal"
+    for subject in (
+        "Your Federal Bank Credit Card Statement",
+        "Your Federal One e-statement for November 2026",
+        "Federal Bank Celesta Credit Card eStatement",
+    ):
+        assert fs.is_statement_subject(subject, bank="federal"), subject
+    assert not fs.is_statement_subject(
+        "Your Federal Bank eStatement for November 2026", bank="federal")
+
+
+def test_search_includes_estatement_term():
+    criteria_seen = []
+
+    class SearchOnlyIMAP:
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def uid(self, command, *args):
+            criteria_seen.append(args[-1])
+            return "OK", [b""]
+
+    list(fs.search_statement_messages(
+        SearchOnlyIMAP(), ["sc"], fs.date(2025, 12, 1)))
+    assert any('FROM "global.e-statement-in@sc.com"' in c
+               and 'SUBJECT "eStatement"' in c for c in criteria_seen)
+
+
 # --- fetch performance: scan must not download bodies --------------------- #
 
 import base64 as _b64

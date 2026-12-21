@@ -229,11 +229,28 @@ export function paymentStatusMeta(item) {
   if (status === 'paid') {
     return { label: 'Paid', classes: 'border-green/40 bg-green/10 text-green' }
   }
-  if (days != null && days < 0) {
+  if (item?.stale_suspected) {
+    return {
+      label: 'Figures may be stale',
+      classes: 'border-amber/40 bg-amber/10 text-amber',
+    }
+  }
+  // Overdue only when the backend knows money is still owed
+  // (unpaid/partial with a real, past due date). An unknown status
+  // past its due date is not proof of non-payment.
+  const overdue = item?.is_overdue
+    ?? (days != null && days < 0 && (status === 'unpaid' || status === 'partial'))
+  if (overdue && days != null && days < 0) {
     const base = status === 'partial' ? 'Partially paid · overdue' : 'Overdue'
     return {
       label: `${base} by ${plural(-days, 'day')}`,
       classes: 'border-red/40 bg-red/10 text-red',
+    }
+  }
+  if (status === 'unknown' && days != null && days < 0) {
+    return {
+      label: 'Status unknown',
+      classes: 'border-border bg-surface/60 text-muted',
     }
   }
   if (status === 'partial') {

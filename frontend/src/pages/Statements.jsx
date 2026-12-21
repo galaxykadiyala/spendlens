@@ -45,14 +45,20 @@ function LatestCard({ item }) {
         <div className="flex justify-between gap-3">
           <dt>Minimum due</dt>
           <dd className="text-text">
-            {item.minimum_due != null ? formatRupee(item.minimum_due) : '—'}
+            {item.minimum_due != null
+              ? formatRupee(item.minimum_due)
+              : item.minimum_due_unknown ? 'unknown' : '—'}
           </dd>
         </div>
         <div className="flex justify-between gap-3">
           <dt>Due date</dt>
           <dd className={item.is_overdue ? 'font-medium text-red' : 'text-text'}>
-            {item.due_date ? formatDate(item.due_date) : '—'}
-            {daysLabel(item) && (
+            {item.due_date
+              ? formatDate(item.due_date)
+              : item.due_date_estimated
+                ? `${formatDate(item.due_date_estimated)} (estimated)`
+                : '—'}
+            {item.due_date && daysLabel(item) && (
               <span className="text-faint"> · {daysLabel(item)}</span>
             )}
           </dd>
@@ -90,7 +96,19 @@ function LatestCard({ item }) {
           />
         </div>
       )}
-      {item.payment_status === 'unknown' && (
+      {item.stale_suspected && (
+        <p className="mt-3 font-data text-[11px] leading-relaxed text-amber">
+          Identical dues repeated from last month — these header figures
+          may be stale, so this is not counted as overdue.
+        </p>
+      )}
+      {item.minimum_due_unknown && (
+        <p className="mt-3 font-data text-[11px] leading-relaxed text-faint">
+          Minimum due could not be read reliably (it exceeded the total
+          due), so it is shown as unknown.
+        </p>
+      )}
+      {item.payment_status === 'unknown' && !item.stale_suspected && (
         <p className="mt-3 font-data text-[11px] leading-relaxed text-faint">
           No payment seen in parsed statements yet — it may be paid but
           not yet visible, so this is not proof it is unpaid.
@@ -250,13 +268,19 @@ export default function Statements() {
                       {item.statement_month ? formatMonth(item.statement_month) : '—'}
                     </td>
                     <td className={`${tdClass} whitespace-nowrap text-muted`}>
-                      {item.due_date ? formatDate(item.due_date) : '—'}
+                      {item.due_date
+                        ? formatDate(item.due_date)
+                        : item.due_date_estimated
+                          ? `${formatDate(item.due_date_estimated)} (est.)`
+                          : '—'}
                     </td>
                     <td className={`${tdClass} whitespace-nowrap text-right font-medium text-text`}>
                       {item.total_due != null ? formatRupee(item.total_due) : '—'}
                     </td>
                     <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
-                      {item.minimum_due != null ? formatRupee(item.minimum_due) : '—'}
+                      {item.minimum_due != null
+                        ? formatRupee(item.minimum_due)
+                        : item.minimum_due_unknown ? 'unknown' : '—'}
                     </td>
                     <td className={`${tdClass} whitespace-nowrap text-right text-muted`}>
                       {formatRupee(item.amount_paid || 0)}

@@ -7,6 +7,7 @@ settings. Everything else in the backend talks to the database through this modu
 import copy
 import hashlib
 import os
+import re
 import sqlite3
 import threading
 from collections import Counter
@@ -1526,6 +1527,16 @@ def _effective_period_end(stmt):
     return due - timedelta(days=15) if due else None
 
 
+def _card_key(card):
+    """Normalised card identity for matching statements to payments.
+
+    Statement headers and transaction rows do not always spell a card
+    identically (case, spacing, punctuation), so payment allocation
+    groups by alphanumerics only instead of the raw string.
+    """
+    return re.sub(r"[^a-z0-9]+", "", str(card or "").lower())
+
+
 def enrich_statements_with_payment_status(statements, transactions, today=None,
                                           latest_txn_by_card=None):
     """Return copies of statement dicts with payment-status fields added.
@@ -1533,30 +1544,43 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
     Heuristic (a payment is only visible once a later statement that
     lists it has been parsed, so absence of evidence is not evidence):
 
-    - Payment rows (see ``_is_payment_row``) are allocated per card,
-      oldest statement first: a payment can only settle a statement
-      whose period had already ended when the payment was made. One
-      payment is therefore never counted against two statements, and
-      an overpayment made during the next statement's period does not
-      roll forward either — that statement's total due already nets
-      the credit balance. (Excess only rolls when the payment was
-      made after the next statement's period ended too, i.e. both
-      bills were already issued.)
+    - Payment rows (see ``_is_payment_row``) are allocated per card
+      (matched on a normalised card name), oldest statement first.
+      A payment made after the previous statement's period end counts
+      toward the next statement even when it lands before that
+      statement's own period end (an upfront payment), provided no
+      earlier bill was still unpaid when it was made. The excess of a
+      payment that settled an earlier bill is a credit balance the
+      next statement's total due already nets, so that excess is not
+      counted again against a statement whose period had not ended
+      when the payment was made; it only rolls forward once both
+      bills had been issued.
     - ``paid``    allocated payments cover ``total_due`` (within a
-      small rounding tolerance), or nothing was due.
+      small rounding tolerance), or nothing / a credit balance was due.
     - ``partial`` some payment allocated, but less than ``total_due``.
     - ``unpaid``  no payment allocated *and* the parsed data covers
-      past the due date (a later transaction or statement period for
-      the card), so a payment would have been seen by now.
-    - ``unknown`` no ``total_due``, or no payment seen but the data
-      does not yet cover past the due date — the payment may simply
-      not be in a parsed statement yet.
+      past the due date, so a payment would have been seen by now.
+    - ``unknown`` no ``total_due``, no payment seen but the data does
+      not yet cover past the due date, or the header figures look
+      stale (identical dues repeated in consecutive months).
+
+    Sanity guards: a minimum due above the total due (or negative) is
+    an extraction error, so it is reported as unknown
+    (``minimum_due`` None, ``minimum_due_unknown`` True). Identical
+    total + minimum + due-day figures in consecutive months are
+    flagged ``stale_suspected``. A missing due date gets
+    ``due_date_estimated`` (period end + the card's typical grace,
+    else 20 days) for display ordering only — it never makes a
+    statement overdue. ``is_overdue`` requires a real due date in
+    the past, a known unpaid/partial status, money still remaining,
+    and no stale flag; a zero or credit balance is never overdue.
 
     Added fields: ``payment_status``, ``amount_paid``,
     ``amount_remaining`` (None when total_due is unknown),
     ``payment_count``, ``last_payment_date``, ``days_until``
-    (negative when past due; None without a due date) and
-    ``is_overdue`` (past due and not paid).
+    (negative when past due; None without a real due date),
+    ``is_overdue``, ``minimum_due_unknown``, ``stale_suspected``,
+    ``due_date_estimated`` and ``due_date_is_estimated``.
     """
     today = _as_date(today) or date.today()
     enriched = dedupe_statements([dict(s) for s in statements])
@@ -1569,9 +1593,9 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
     for card, value in (latest_txn_by_card or {}).items():
         parsed = _as_date(value)
         if card and parsed is not None:
-            latest_by_card[card] = parsed
+            latest_by_card[_card_key(card)] = parsed
     for t in transactions:
-        card = t.get("card")
+        card = _card_key(t.get("card"))
         txn_date = _as_date(t.get("date"))
         if not card or txn_date is None:
             continue
@@ -1579,27 +1603,32 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
                 card not in latest_by_card or txn_date > latest_by_card[card]):
             latest_by_card[card] = txn_date
         if _is_payment_row(t):
+            # (date, amount, is_excess_of_earlier_bill)
             payments_by_card.setdefault(card, []).append(
-                (txn_date, abs(float(t.get("amount") or 0)))
+                (txn_date, abs(float(t.get("amount") or 0)), False)
             )
     for card_payments in payments_by_card.values():
         card_payments.sort()
 
-    # Latest statement-period end seen per card: data coverage for the
-    # unpaid check even when the later statement had no transactions.
     latest_period_end_by_card = {}
+    grace_days_by_card = {}
     for stmt in enriched:
-        card = stmt.get("card")
+        card = _card_key(stmt.get("card"))
         period_end = _effective_period_end(stmt)
         if card and period_end:
             if (card not in latest_period_end_by_card
                     or period_end > latest_period_end_by_card[card]):
                 latest_period_end_by_card[card] = period_end
+            due = _as_date(stmt.get("due_date"))
+            real_end = _as_date(stmt.get("period_end"))
+            if due and real_end and 0 <= (due - real_end).days <= 45:
+                grace_days_by_card.setdefault(card, []).append(
+                    (due - real_end).days)
 
-    # Allocate payments oldest-statement-first within each card.
     by_card = {}
     for stmt in enriched:
-        by_card.setdefault(stmt.get("card"), []).append(stmt)
+        by_card.setdefault(_card_key(stmt.get("card")), []).append(stmt)
+
     for card, card_statements in by_card.items():
         ordered = sorted(
             card_statements,
@@ -1608,12 +1637,34 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
                 s.get("id") or 0,
             ),
         )
+        # Stale-header detection: identical dues repeated month after
+        # month usually mean an old header was re-read, not a real bill.
+        previous = None
+        for stmt in ordered:
+            stmt["stale_suspected"] = False
+            if previous is not None:
+                total, prev_total = stmt.get("total_due"), previous.get("total_due")
+                due, prev_due = _as_date(stmt.get("due_date")), _as_date(previous.get("due_date"))
+                end, prev_end = _effective_period_end(stmt), _effective_period_end(previous)
+                consecutive = bool(
+                    end and prev_end
+                    and (end.year * 12 + end.month)
+                    - (prev_end.year * 12 + prev_end.month) == 1)
+                if (consecutive and total is not None and float(total) > 0
+                        and float(total) == float(prev_total or 0)
+                        and stmt.get("minimum_due") is not None
+                        and previous.get("minimum_due") is not None
+                        and float(stmt["minimum_due"]) == float(previous["minimum_due"])
+                        and due and prev_due and due.day == prev_due.day):
+                    stmt["stale_suspected"] = True
+            previous = stmt
+
         payments = list(payments_by_card.get(card, []))
+        prev_period_end = None
         for idx, stmt in enumerate(ordered):
             period_end = _effective_period_end(stmt)
+            period_start = _as_date(stmt.get("period_start"))
             total_due = stmt.get("total_due")
-            # Payments after the next statement's period end belong to
-            # that statement, not this one.
             window_end = None
             if idx + 1 < len(ordered):
                 window_end = _effective_period_end(ordered[idx + 1])
@@ -1622,37 +1673,47 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
             last_payment = None
             if period_end is not None:
                 remaining_payments = []
-                for pay_date, amount in payments:
-                    # A payment made during (or before) the statement
-                    # period settles an earlier bill, not this one.
-                    if pay_date <= period_end:
-                        remaining_payments.append((pay_date, amount))
+                for pay_date, amount, is_excess in payments:
+                    if prev_period_end is not None and pay_date <= prev_period_end:
+                        # Belongs to an earlier bill (or predates the
+                        # statements we have); never this one.
+                        remaining_payments.append((pay_date, amount, is_excess))
+                        continue
+                    if prev_period_end is None:
+                        earliest = period_start or (period_end - timedelta(days=45))
+                        if pay_date < earliest:
+                            remaining_payments.append((pay_date, amount, is_excess))
+                            continue
+                    if is_excess and pay_date <= period_end:
+                        # Credit balance already netted in this total.
+                        remaining_payments.append((pay_date, amount, is_excess))
                         continue
                     if total_due is None and window_end is not None and pay_date > window_end:
-                        remaining_payments.append((pay_date, amount))
+                        remaining_payments.append((pay_date, amount, is_excess))
                         continue
                     if total_due is not None:
                         needed = float(total_due) - allocated
                         if needed <= 0:
-                            remaining_payments.append((pay_date, amount))
+                            remaining_payments.append((pay_date, amount, is_excess))
                             continue
                         take = min(amount, needed)
                     else:
-                        # Total unknown: still record payments in this
-                        # statement's window as paid-so-far instead of
-                        # leaving them stuck for every later statement.
                         take = amount
                     allocated += take
                     count += 1
                     last_payment = pay_date
-                    if amount > take:  # excess rolls to the next statement
-                        remaining_payments.append((pay_date, amount - take))
+                    if amount > take:
+                        remaining_payments.append(
+                            (pay_date, amount - take, True))
                 payments = remaining_payments
+            if period_end is not None:
+                prev_period_end = period_end
             stmt["_allocated"] = allocated
             stmt["_payment_count"] = count
             stmt["_last_payment_date"] = last_payment
 
     for stmt in enriched:
+        card = _card_key(stmt.get("card"))
         total_due = stmt.get("total_due")
         allocated = stmt.pop("_allocated", 0.0)
         stmt["payment_count"] = stmt.pop("_payment_count", 0)
@@ -1661,8 +1722,30 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
             last_payment.isoformat() if last_payment else None
         )
         stmt["amount_paid"] = round(allocated, 2)
+
+        # Minimum-due sanity: it can never exceed the total due.
+        minimum = stmt.get("minimum_due")
+        stmt["minimum_due_unknown"] = False
+        if minimum is not None and (
+                float(minimum) < 0
+                or (total_due is not None and float(total_due) >= 0
+                    and float(minimum) > float(total_due))):
+            stmt["minimum_due_reported"] = minimum
+            stmt["minimum_due"] = None
+            stmt["minimum_due_unknown"] = True
+
         due = _as_date(stmt.get("due_date"))
         stmt["days_until"] = (due - today).days if due else None
+        stmt["due_date_estimated"] = None
+        stmt["due_date_is_estimated"] = False
+        if due is None:
+            period_end = _effective_period_end(stmt)
+            if period_end is not None:
+                graces = sorted(grace_days_by_card.get(card, []))
+                grace = graces[len(graces) // 2] if graces else 20
+                stmt["due_date_estimated"] = (
+                    period_end + timedelta(days=grace)).isoformat()
+                stmt["due_date_is_estimated"] = True
 
         if total_due is None:
             status = "unknown"
@@ -1679,21 +1762,24 @@ def enrich_statements_with_payment_status(statements, transactions, today=None,
                 status = "paid"
             elif allocated > 0:
                 status = "partial"
+            elif stmt.get("stale_suspected"):
+                status = "unknown"
             elif due is not None and (
-                (latest_by_card.get(stmt.get("card")) or date.min) > due
-                or (latest_period_end_by_card.get(stmt.get("card"))
-                    or date.min) > due
+                (latest_by_card.get(card) or date.min) > due
+                or (latest_period_end_by_card.get(card) or date.min) > due
             ):
-                # Data covers past the due date and no payment showed
-                # up: genuinely unpaid (as far as parsed data shows).
                 status = "unpaid"
             else:
                 status = "unknown"
         stmt["payment_status"] = status
         stmt["is_overdue"] = bool(
-            due is not None and due < today and status != "paid"
+            due is not None and due < today
+            and status in ("unpaid", "partial")
+            and (stmt.get("amount_remaining") or 0) > 0
+            and not stmt.get("stale_suspected")
         )
     return enriched
+
 
 
 def get_statements_with_payment_status(card=None, today=None, limit=None,
@@ -1756,11 +1842,11 @@ def get_latest_statement_per_card(today=None):
     """
     latest = {}
     for stmt in get_statements_with_payment_status(today=today):
-        card = stmt.get("card")
+        card = _card_key(stmt.get("card"))
         if not card:
             continue
         key = (
-            stmt.get("due_date") or "",
+            stmt.get("due_date") or stmt.get("due_date_estimated") or "",
             stmt.get("period_end") or "",
             stmt.get("statement_month") or "",
             stmt.get("id") or 0,
@@ -1769,29 +1855,38 @@ def get_latest_statement_per_card(today=None):
         if current is None or key > current[0]:
             latest[card] = (key, stmt)
     rows = [stmt for _, stmt in latest.values()]
-    rows.sort(key=lambda s: (s.get("due_date") is None, s.get("due_date") or "",
-                             s.get("card") or ""))
+    rows.sort(key=lambda s: (
+        (s.get("due_date") or s.get("due_date_estimated")) is None,
+        s.get("due_date") or s.get("due_date_estimated") or "",
+        s.get("card") or ""))
     return rows
 
 
 def get_due_soon(limit=5, today=None, overdue_days=30):
-    """Next payments due: latest statement per card, soonest due date first.
+    """Next payments due: latest statement per card, soonest due first.
 
-    Includes statements due up to ``overdue_days`` ago (recently overdue is
-    still actionable; older ones are assumed settled/superseded). Each row
-    carries ``days_until`` (negative when overdue), ``is_overdue`` and the
-    payment-status fields. Statements the heuristic is confident are
-    ``paid`` are dropped — there is nothing left to chase; partial,
-    unpaid and unknown stay, since unknown may still need paying.
+    Only statements with a known unpaid/partial status and money
+    still remaining are listed: paid, zero/credit-balance,
+    unknown-status and stale-suspected statements are excluded, since
+    chasing those produces false alarms. Includes statements due up
+    to ``overdue_days`` ago. Ordering (and the recency cutoff) may
+    use ``due_date_estimated`` when no real due date was extracted,
+    but an estimated date never makes a statement overdue.
     """
     today = _as_date(today) or date.today()
     cutoff = (today - timedelta(days=overdue_days)).isoformat()
+
+    def display_due(s):
+        return s.get("due_date") or s.get("due_date_estimated")
+
     due = [
         s for s in get_latest_statement_per_card(today=today)
-        if s.get("due_date") and s["due_date"] >= cutoff
-        and s.get("payment_status") != "paid"
+        if display_due(s) and display_due(s) >= cutoff
+        and s.get("payment_status") in ("unpaid", "partial")
+        and (s.get("amount_remaining") or 0) > 0
+        and not s.get("stale_suspected")
     ]
-    due.sort(key=lambda s: s["due_date"])
+    due.sort(key=lambda s: display_due(s))
     return due[: int(limit)]
 
 # --------------------------------------------------------------------------- #

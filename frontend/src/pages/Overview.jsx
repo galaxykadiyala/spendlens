@@ -62,8 +62,15 @@ function reconciliationCounts(summary, statementsData) {
 }
 
 function DueSoon({ items }) {
-  const sorted = [...items].sort((a, b) =>
-    String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'))
+  // Defensive: never chase zero/credit balances, unknown-status or
+  // stale-suspected statements, even if an older backend sends them.
+  const actionable = items.filter((i) =>
+    (i.payment_status === 'unpaid' || i.payment_status === 'partial')
+    && (i.amount_remaining ?? i.total_due ?? 0) > 0
+    && !i.stale_suspected)
+  const sorted = [...actionable].sort((a, b) =>
+    String(a.due_date || a.due_date_estimated || '9999')
+      .localeCompare(String(b.due_date || b.due_date_estimated || '9999'))
   )
   const totalRemaining = sumRounded(
     sorted.map((i) => (i.amount_remaining != null ? i.amount_remaining : i.total_due))
@@ -89,7 +96,11 @@ function DueSoon({ items }) {
                     <p className="truncate text-sm font-bold tracking-tight text-text">{item.card || '—'}</p>
                     <p className="text-[12.5px] text-faint">
                       {item.statement_month ? formatMonth(item.statement_month) : 'Statement'}
-                      {item.due_date ? ` · due ${formatDate(item.due_date)}` : ''}
+                      {item.due_date
+                        ? ` · due ${formatDate(item.due_date)}`
+                        : item.due_date_estimated
+                          ? ` · due ~${formatDate(item.due_date_estimated)} (estimated)`
+                          : ''}
                     </p>
                   </div>
                 </div>
@@ -98,7 +109,9 @@ function DueSoon({ items }) {
                 </p>
                 <p className="mt-1 text-[12.5px] text-muted">
                   of {item.total_due != null ? formatRupee(item.total_due) : '—'} total
-                  {item.minimum_due != null ? ` · min ${formatRupee(item.minimum_due)}` : ''}
+                  {item.minimum_due != null
+                    ? ` · min ${formatRupee(item.minimum_due)}`
+                    : item.minimum_due_unknown ? ' · min unknown' : ''}
                 </p>
                 <div className="mt-3">
                   <PaymentStatusBadge item={item} />
@@ -128,10 +141,13 @@ export default function Overview() {
     setError('')
     // Statements are optional: a missing endpoint must not break the page.
     api.statements().then(setStatementsData).catch(() => setStatementsData(null))
-    Promise.all([api.summary(), api.monthly(), api.insights()])
-      .then(([s, m, i]) => {
+    // One payload for banner, KPIs, chart and table: monthly rows
+    // ride inside the summary response. The separate monthly call is
+    // only a fallback for older backends.
+    Promise.all([api.summary(), api.insights()])
+      .then(async ([s, i]) => {
         setSummary(s)
-        setMonthly(m)
+        setMonthly(Array.isArray(s.monthly_rows) ? s.monthly_rows : await api.monthly())
         setInsights(i)
       })
       .catch(() => setError('The summary could not be fetched. Check that the backend is running, then try again.'))
@@ -295,6 +311,15 @@ export default function Overview() {
           <span key="months">{plural(view.n, 'month')}</span>,
           <span key="cards">{plural(summary.card_count, 'card')}</span>,
           <span key="mode">{spendMode} spend</span>,
+          ...(summary.data_as_of
+            ? [<span key="asof">data as of {String(summary.data_as_of).slice(0, 10)}</span>]
+            : []),
+          ...(summary.rules_version
+            ? [<span key="rules">rules {summary.rules_version}</span>]
+            : []),
+          ...(summary.subscriptions_count != null
+            ? [<span key="subs">{plural(summary.subscriptions_count, 'subscription')} detected</span>]
+            : []),
         ]}
       >
         <label htmlFor="overview-from" className="text-[13px] font-medium text-muted">From</label>

@@ -156,15 +156,19 @@ def test_debit_mentioning_payment_is_not_a_bill_payment(fresh_db):
 
 
 def test_payment_during_period_settles_earlier_bill_not_this_one(fresh_db):
+    # A payment inside the second statement's period settles the
+    # earlier, still-unpaid bill first — it is not an upfront
+    # payment toward the second bill.
     db.upsert_statement(_statement())
-    db.insert_transactions([
-        # Inside the statement period: pays the previous bill.
-        _payment(10000.0, "2026-04-20"),
-        _row(date="2026-06-02", source_file="statement-b.pdf"),
-    ])
-    row = _latest(today="2026-06-05")
-    assert row["payment_status"] == "unpaid"
-    assert row["amount_paid"] == 0.0
+    db.upsert_statement(_statement(
+        source_file="statement-b.pdf", statement_month="2026-06",
+        period_start="2026-05-05", period_end="2026-06-04",
+        due_date="2026-06-24", total_due=5000.0, minimum_due=250.0))
+    db.insert_transactions([_payment(10000.0, "2026-05-15")])
+    rows = {r["statement_month"]: r
+            for r in db.get_statements_with_payment_status(today="2026-06-10")}
+    assert rows["2026-05"]["payment_status"] == "paid"
+    assert rows["2026-06"]["amount_paid"] == 0.0
 
 
 def test_allocation_oldest_first_no_double_count(fresh_db):
@@ -222,7 +226,12 @@ def test_latest_per_card_and_due_soon_excludes_paid(fresh_db):
     db.upsert_statement(_statement(
         source_file="nodue.pdf", card="No Due Card", due_date=None,
         total_due=3000.0))
-    db.insert_transactions([_payment(10000.0, "2026-05-10")])
+    db.insert_transactions([
+        _payment(10000.0, "2026-05-10"),
+        # Coverage past Other Card's due date with no payment: unpaid.
+        _row(date="2026-05-19", card="Other Card",
+             source_file="other-b.pdf"),
+    ])
 
     latest = db.get_latest_statement_per_card(today="2026-05-20")
     # Soonest due first; the card without a due date is kept, last.
@@ -232,9 +241,10 @@ def test_latest_per_card_and_due_soon_excludes_paid(fresh_db):
     assert latest[0]["days_until"] == -2
 
     due = db.get_due_soon(today="2026-05-20")
-    # Paid Example Card drops out; overdue Other Card stays.
+    # Paid Example Card and unknown-status No Due Card drop out;
+    # known-unpaid overdue Other Card stays.
     assert [r["card"] for r in due] == ["Other Card"]
-    assert due[0]["payment_status"] in ("unknown", "unpaid")
+    assert due[0]["payment_status"] == "unpaid"
 
 
 def test_api_statements_latest_and_summary(fresh_db):
